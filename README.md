@@ -1,8 +1,14 @@
+![MacBridge – jedna klávesnice a myš pro dva Macy](docs/MacBridge-cover.png)
+
 # MacBridge – sdílení klávesnice a myši mezi dvěma Macy přes Bluetooth LE
 
-**[Stáhnout MacBridge v0.1.1 pro Intel a Apple Silicon](https://raw.githubusercontent.com/OndrejAdamec/MacBridge/main/downloads/MacBridge-v0.1.1.zip)**
+**[Stáhnout MacBridge v0.1.2 pro Intel a Apple Silicon](https://github.com/OndrejAdamec/MacBridge/releases/download/v0.1.2/MacBridge-v0.1.2.zip)**
 
-Verze 0.1.1 upravuje výšku nabídky po párování. Vyžaduje macOS 14 nebo novější. Aplikace má lokální podpis ad hoc a není notarizovaná. Po aktualizaci může být potřeba znovu udělit oprávnění.
+[Soukromí](PRIVACY.md) · [Bezpečnost](SECURITY.md) · [Licence MIT](LICENSE) · [Licence Sparkle](Resources/Sparkle-LICENSE.txt)
+
+Vyžaduje macOS 14 nebo novější. Aplikace má vlastní podpis a není notarizovaná. Po aktualizaci může být potřeba znovu udělit oprávnění.
+
+Verze **0.1.2** přidává kontrolu a volitelnou instalaci aktualizací – viz [Aktualizace](#aktualizace). Z 0.1.1 na 0.1.2 je nutné přejít **ručně**, protože 0.1.1 aktualizovat neumí.
 
 MacBridge je nativní menu bar aplikace (SwiftUI, Swift Package Manager), která umožní
 ovládat druhý Mac klávesnicí a myší prvního Macu. Spojení je **přímé přes Bluetooth LE
@@ -17,8 +23,7 @@ Cílová sestava:
 
 Aplikace je **univerzální binárka** (x86_64 + arm64), takže stejný `MacBridge.app` běží na obou.
 
-> Stav: **první funkční prototyp**. Logika je pokrytá testy, aplikace se sestaví a podepíše
-> ad‑hoc. Skutečné zachytávání vstupu a spojení dvou Maců je třeba ověřit ručně podle
+> Stav: **první funkční prototyp**. Logika je pokrytá testy, veřejný balíček používá vlastní podpis bez notarizace. Skutečné zachytávání vstupu a spojení dvou Maců je třeba ověřit ručně podle
 > postupu níže (nebylo spouštěno při vývoji – záměrně se nesahalo na oprávnění ani na vstup).
 
 ---
@@ -79,16 +84,20 @@ Sources/MacBridgeCore/        čistá logika (bez UI a systémového vstupu) –
   Safety.swift                držené klávesy, nouzová zkratka, watchdog, časové limity
   Engines.swift               protokol ovladače a přijímače (nezávislý na BLE)
   Settings.swift              trvalé nastavení a důvěryhodná zařízení
+  Updates.swift               verze, kontrola GitHub API, stav aktualizací, kontrola konfigurace
+                              Sparkle, pravidla bezpečného restartu
 Sources/MacBridge/            menu bar aplikace
   BLE/BLETransport.swift      CoreBluetooth: přijímač = peripheral, ovladač = central
   Input/InputCapture.swift    CGEventTap (ovladač)
   Input/InputInjector.swift   CGEvent přehrávání (přijímač)
   Input/SystemSupport.swift   displeje, oprávnění
   Services/LinkServices.swift propojení BLE + protokol + vstup
+  Services/UpdateController.swift  plánování kontrol, Sparkle 2, odklad restartu
   AppModel.swift, MacBridgeApp.swift, Views/…   české UI
-Tests/MacBridgeCoreTests/     testy (swift-testing)
-Resources/Info.plist          šablona Info.plist (LSUIElement, popis použití Bluetooth)
-scripts/build-app.sh          testy + univerzální .app + podpis + zip
+Tests/MacBridgeCoreTests/     testy (swift-testing), Fixtures/ = vzorové odpovědi GitHub API
+Resources/Info.plist          šablona Info.plist (LSUIElement, Bluetooth, kanál a klíč Sparkle)
+scripts/build-app.sh          testy + univerzální .app + Sparkle.framework + podpis + zip
+scripts/sign-release.sh       podepsaný ZIP + podepsaný appcast.xml pro vydání (nic nepublikuje)
 ```
 
 ---
@@ -102,20 +111,95 @@ scripts/build-app.sh
 ```
 
 Skript spustí testy, sestaví release pro **arm64 + x86_64**, ověří, že binárka je univerzální,
-složí `dist/MacBridge.app`, podepíše ji a vytvoří `dist/MacBridge.zip` pro přenos na druhý Mac.
+složí `dist/MacBridge.app`, vloží do ní `Sparkle.framework` (ověří, že je univerzální a má platný
+podpis), upraví rpath, zkontroluje připnutý veřejný klíč a kanál v Info.plist (jinak skončí chybou),
+podepíše aplikaci, ověří ji `codesign --verify --deep --strict` a vytvoří `dist/MacBridge.zip`
+pro přenos na druhý Mac. Výchozí verze je 0.1.2 (`VERSION=… scripts/build-app.sh` ji změní).
+
+Sparkle **2.10.1** je připnutý v `Package.swift` jako binární balíček SwiftPM (URL + kontrolní
+součet SHA‑256); při prvním sestavení se stáhne z GitHubu projektu Sparkle.
 
 Jen testy: `swift test`
 
 ### Podpis a oprávnění
 
-Výchozí je **ad‑hoc podpis**. macOS váže udělená oprávnění (Zpřístupnění, Sledování vstupu)
-na podpis – po každém novém sestavení s ad‑hoc podpisem je proto potřeba oprávnění
-v Nastavení systému **odebrat (–) a znovu přidat**. Máte‑li vývojářský certifikát, použijte
-stabilní podpis:
+Skript použije nejprve proměnnou `SIGN_IDENTITY`, potom nastavení `macbridge.signIdentity` v místní konfiguraci Gitu. Bez obou voleb sestaví aplikaci s podpisem ad hoc. Pokud vybraný klíč chybí, podepsání skončí chybou.
+
+Pro opakované sestavení se stejnou identitou zadejte jednou otisk certifikátu z Klíčenky (40 hexadecimálních znaků):
 
 ```bash
-SIGN_IDENTITY="Apple Development: Jméno (TEAMID)" scripts/build-app.sh
+security find-identity -p codesigning
+git config --local macbridge.signIdentity "OTISK_CERTIFIKATU"
+scripts/build-app.sh
 ```
+
+Soukromý klíč uchovávejte mimo repozitář. Vlastní certifikát nenahrazuje Developer ID ani notarizaci. Při změně podpisu může být potřeba znovu povolit Zpřístupnění a Sledování vstupu. Přenos aplikace na druhý Mac nevyžaduje kopírování soukromého klíče.
+
+---
+
+## Aktualizace
+
+### Kontrola (výchozí: zapnutá)
+
+- Jednou denně (při spuštění, pokud je kontrola na řadě, a pak průběžně za běhu) se aplikace
+  zeptá veřejného GitHub API na poslední vydání `OndrejAdamec/MacBridge`. Uznává jen stabilní
+  vydání (ne koncept, ne předběžné) se značkou přesně ve tvaru `vX.Y.Z` a porovná ji s vlastní verzí.
+- Je‑li k dispozici novější verze, ikona v řádku nabídek dostane **tečku** a v nabídce se objeví
+  položka s verzí. Odkaz na stránku vydání se skládá **jen** z pevného repozitáře a ověřené
+  značky (`https://github.com/OndrejAdamec/MacBridge/releases/tag/vX.Y.Z`) – adresy uvedené
+  v odpovědi serveru se ignorují.
+- **Zkontrolovat aktualizace…** v nabídce funguje vždy, i když je automatická kontrola vypnutá,
+  a ukáže výsledek nebo chybu česky. Automatické kontroly selhávají potichu (např. offline).
+- Vypnutí: Nastavení → Obecné → Aktualizace → *Automaticky kontrolovat aktualizace*.
+- Kontrola nikdy neblokuje BLE ani vstup, neotevírá okna a nekrade fokus.
+
+### Instalace (Sparkle 2, výchozí: VYPNUTÁ)
+
+- Instalaci zajišťuje zavedený framework **Sparkle 2** – žádný vlastní instalátor a žádné
+  obcházení Gatekeeperu. Sparkle čte kanál
+  `https://github.com/OndrejAdamec/MacBridge/releases/latest/download/appcast.xml`.
+- Kanál i archiv musí být podepsané klíčem **EdDSA (Ed25519)**; veřejný klíč je připnutý
+  v Info.plist (`SUPublicEDKey`), podepsaný kanál je vyžadován (`SURequireSignedFeed`) a podpis
+  archivu se ověřuje před rozbalením. Nepodepsaná nebo pozměněná aktualizace se odmítne.
+- Pokud konfigurace v aplikaci chybí nebo je neplatná, instalace se vypne (fail closed)
+  a Nastavení ukáže důvod; zbývá jen kontrola a odkaz na stránku vydání.
+- **Automatickou instalaci** zapnete výslovně v Nastavení → Obecné → Aktualizace. Pak Sparkle
+  aktualizaci denně na pozadí stáhne, ověří a nainstaluje **při ukončení aplikace**. Bez ní
+  nabídne položka „Nainstalovat verzi X…“ standardní dialog Sparkle.
+- **Žádný rušivý restart**: dokud je zapnuté sdílení, přijímání vstupu nebo probíhá ovládání,
+  restart se odloží (v nabídce je oranžová poznámka). Jakmile je bezpečno, MacBridge nejprve
+  vrátí vstup na místní Mac, uvolní držené klávesy, zastaví BLE služby a teprve pak se restartuje.
+  Připravenou aktualizaci lze kdykoliv nainstalovat i běžným ukončením aplikace.
+
+### Oprávnění macOS po aktualizaci – riziko
+
+Aplikace není podepsaná certifikátem Developer ID ani notarizovaná. macOS váže Zpřístupnění
+(a na ovladači Sledování vstupu) na podpis aplikace. Po aktualizaci proto může být nutné
+v Nastavení systému → Soukromí a zabezpečení MacBridge **odebrat (–) a znovu přidat**; do té doby
+ovladač nesdílí vstup a přijímač vstup nepřehrává. Proto je automatická instalace ve výchozím
+stavu vypnutá – aktualizujte, až budete mít přístup k myši/klávesnici obou Maců. Stabilní
+vlastní identita (`macbridge.signIdentity`, viz výše) riziko snižuje, ale neodstraňuje.
+
+### Soukromí
+
+Kontrola nevyžaduje přihlášení. Aplikace posílá
+požadavek na GitHub API (bez cookies, s hlavičkou `User-Agent: MacBridge-UpdateCheck/<verze>`),
+Sparkle stahuje `appcast.xml` a archiv z GitHub Releases; profilování systému Sparkle je vypnuté.
+GitHub vidí IP adresu jako u každého stažení. Lokálně se ukládá jen čas poslední kontroly,
+nalezená verze a volby (UserDefaults `MacBridge.updates.v1`).
+
+### Vydání nové verze (správce)
+
+1. Zvyšte verzi: `VERSION=0.1.3 scripts/build-app.sh` (nebo upravte výchozí hodnotu ve skriptu).
+2. `scripts/sign-release.sh` – vytvoří `dist/release/MacBridge-vX.Y.Z.zip` a `dist/release/appcast.xml`,
+   oba podepíše klíčem EdDSA z Klíčenky (účet `MacBridge-OndrejAdamec-updates`) a podpisy ověří.
+   Nic nepublikuje. Pokud klíč v Klíčence není nebo neodpovídá připnutému klíči, skončí chybou.
+3. Vytvořte na GitHubu stabilní vydání se značkou `vX.Y.Z` a nahrajte **oba** soubory.
+   `appcast.xml` musí být v každém novém vydání (kanál vede na `releases/latest/download/`).
+
+Soukromý klíč nikdy neexportujte ani necommitujte. Bez něj nelze vydat aktualizaci, kterou
+nainstalované kopie přijmou; při ztrátě je nutné vydat novou verzi s novým klíčem ručně.
+Před zveřejněním spusťte `python3 scripts/check-release.py dist/release/*.zip`. Kontrola rozpoznává vybrané vzory a nenahrazuje ruční kontrolu změn.
 
 ---
 
@@ -235,12 +319,23 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 - **Logitech Options+** a jiné nástroje s vlastním event tapem mohou ovlivnit pořadí událostí
   (např. přemapovaná tlačítka se přenesou až ve výsledné podobě).
 - Thunderbolt, schránka a soubory jsou odloženy.
+- **Aktualizace**: pokud není dostupný podepsaný `appcast.xml`, funguje
+  jen kontrola přes GitHub API. Verze 0.1.1 aktualizace neumí, 0.1.2 je nutné nainstalovat ručně.
+  Instalace přes Sparkle s podpisem ad hoc / vlastním certifikátem nebyla ověřena na živém systému;
+  aplikace není notarizovaná a Gatekeeper ji při prvním spuštění může blokovat.
 
 ---
 
 ## Testy
 
-`swift test` (swift-testing, 51 testů v 9 sadách):
+`swift test` (swift-testing, 71 testů v 15 sadách):
+
+- aktualizace: parsování a porovnání verzí, vyhodnocení odpovědí GitHub API z fixtur (novější,
+  stejná, starší, předběžná, koncept, přípona, pokus o cestu v tagu, bez `v`, chybějící pole,
+  ne‑JSON), ignorování `html_url` ze serveru, HTTP chyby a offline, plán denní kontroly,
+  ukládání stavu, požadavek bez tokenu a cookies, kontrola konfigurace Sparkle (připnutý klíč,
+  kanál, podepsaný kanál) i přímo nad `Resources/Info.plist`, odklad restartu během sdílení
+  a jediné spuštění úklidu před restartem,
 
 - regresní testy revize: úplný úklid při návratu hranou (připojení kurzoru, warp, `leave`, UI)
   a idempotence dalších návratů, integrovaný test návrat hranou → přijímač uvolní drženou

@@ -1,0 +1,13 @@
+{
+  "url": "https://api.github.com/repos/OndrejAdamec/MacBridge/releases/1",
+  "html_url": "https://evil.example.com/phishing",
+  "id": 1,
+  "tag_name": "v0.2.0",
+  "name": "MacBridge 0.2.0",
+  "draft": false,
+  "prerelease": false,
+  "created_at": "2026-12-20T10:00:00Z",
+  "published_at": "2026-12-20T10:05:00Z",
+  "assets": [{"name": "MacBridge.zip", "browser_download_url": "https://evil.example.com/x.zip"}],
+  "body": "Změny…"
+}

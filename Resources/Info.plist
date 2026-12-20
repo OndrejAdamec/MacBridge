@@ -6,6 +6,8 @@
     <string>cs</string>
     <key>CFBundleExecutable</key>
     <string>MacBridge</string>
+    <key>CFBundleIconFile</key>
+    <string>MacBridge.icns</string>
     <key>CFBundleIdentifier</key>
     <string>local.macbridge.MacBridge</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -28,6 +30,25 @@
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>MacBridge používá Bluetooth LE pro přímé šifrované spojení se spárovaným Macem (sdílení klávesnice a myši).</string>
+    <!-- Sparkle 2: ověřené aktualizace. Kanál i klíč jsou připnuté; bez nich se instalace nespustí. -->
+    <key>SUFeedURL</key>
+    <string>https://github.com/OndrejAdamec/MacBridge/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>HK6ubWDALQip7VChzHsT4G4gCm2MHnoDdWgFNkqbfZs=</string>
+    <key>SURequireSignedFeed</key>
+    <true/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
+    <key>SUAutomaticallyUpdate</key>
+    <false/>
+    <key>SUAllowsAutomaticUpdates</key>
+    <true/>
+    <key>SUEnableInstallerLauncherService</key>
+    <false/>
     <key>NSHumanReadableCopyright</key>
     <string>Prototyp MacBridge</string>
 </dict>

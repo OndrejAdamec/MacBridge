@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MenuView: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var updates: UpdateController
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -18,6 +19,7 @@ struct MenuView: View {
                 Text(msg).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Divider()
+            updateSection
             Label("Nouzový návrat: \(EmergencyEscape.displayString)", systemImage: "exclamationmark.shield")
                 .font(.caption)
             HStack {
@@ -35,6 +37,44 @@ struct MenuView: View {
         .padding(14)
         .frame(width: 340)
         .menuWindowHugsContent()
+    }
+
+    @ViewBuilder private var updateSection: some View {
+        if let ready = updates.readyOnQuitVersion {
+            Label("Verze \(ready) je stažená a ověřená – nainstaluje se při ukončení MacBridge.", systemImage: "checkmark.seal")
+                .font(.caption)
+            Button("Nainstalovat a restartovat") { updates.installReadyUpdateNow() }
+                .disabled(updates.restartBlockingReason != nil)
+        } else if let version = updates.installableVersion {
+            Button {
+                updates.installUpdate()
+            } label: {
+                Label("Nainstalovat verzi \(version)…", systemImage: "arrow.down.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+        } else if let update = updates.availableUpdate {
+            Button {
+                updates.openReleasePage()
+            } label: {
+                Label("Je dostupná verze \(update.version.description) – otevřít stránku vydání", systemImage: "arrow.down.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .help("Otevře \(update.releasePageURL.absoluteString) ve výchozím prohlížeči.")
+        }
+        if updates.relaunchPostponed || (updates.readyOnQuitVersion != nil && updates.restartBlockingReason != nil),
+           let reason = updates.restartBlockingReason {
+            Text("Restart kvůli aktualizaci čeká, protože \(reason). Vypněte to, nebo MacBridge ukončete.")
+                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        HStack {
+            Button("Zkontrolovat aktualizace…") { updates.checkNow() }
+                .disabled(updates.isChecking)
+            Spacer()
+            Text("verze \(updates.currentVersionText)").font(.caption).foregroundStyle(.secondary)
+        }
+        if let status = updates.manualStatus {
+            Text(status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var header: some View {

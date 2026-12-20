@@ -17,6 +17,7 @@ struct SettingsView: View {
 
 struct GeneralTab: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var updates: UpdateController
 
     var body: some View {
         Form {
@@ -29,6 +30,34 @@ struct GeneralTab: View {
             LabeledContent("Stav", value: model.connectionText)
             LabeledContent("Bluetooth", value: model.bluetooth.czech)
             LabeledContent("Otisk tohoto zařízení", value: model.fingerprint)
+            Section("Aktualizace") {
+                Toggle("Automaticky kontrolovat aktualizace (1× denně)", isOn: Binding(
+                    get: { updates.state.autoCheckEnabled }, set: { updates.setAutoCheck($0) }))
+                Toggle("Automaticky stahovat a instalovat aktualizace", isOn: Binding(
+                    get: { updates.state.autoInstallEnabled }, set: { updates.setAutoInstall($0) }))
+                    .disabled(!updates.canInstall)
+                Text("Výchozí stav: vypnuto. Po zapnutí se ověřená aktualizace stáhne na pozadí a nainstaluje se při ukončení MacBridge – nikdy během sdílení, přijímání nebo ovládání.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Label("Po každé aktualizaci (i ruční) je kvůli podpisu ad hoc nutné v Nastavení systému → Soukromí a zabezpečení znovu povolit Zpřístupnění (a na ovladači Sledování vstupu): MacBridge odeberte (–) a přidejte znovu. Do té doby sdílení nepůjde zapnout.", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+                if let reason = updates.installUnavailableReason {
+                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                }
+                LabeledContent("Nainstalovaná verze", value: updates.currentVersionText)
+                LabeledContent("Poslední kontrola", value: updates.state.lastAttempt?.formatted(date: .abbreviated, time: .shortened) ?? "zatím neproběhla")
+                if let version = updates.installableVersion {
+                    Button("Nainstalovat verzi \(version)…") { updates.installUpdate() }
+                }
+                if let update = updates.availableUpdate {
+                    Button("Otevřít stránku vydání \(update.version.description)") { updates.openReleasePage() }
+                }
+                HStack {
+                    Button("Zkontrolovat nyní") { updates.checkNow() }.disabled(updates.isChecking)
+                    if let status = updates.manualStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+                }
+                Text("Kontroluje se jen veřejný seznam vydání a podepsaný kanál aktualizací na GitHubu (OndrejAdamec/MacBridge). Bez vašeho souhlasu se nic nestahuje ani neinstaluje, neodesílají se žádné osobní údaje ani telemetrie. Každá aktualizace se před instalací ověřuje podpisem EdDSA proti klíči vestavěnému v aplikaci.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Bezpečnost") {
                 Text("""
                 • Spojení je přímé přes Bluetooth LE, nezávislé na síti, VPN nebo IP.

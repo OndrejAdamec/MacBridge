@@ -12,6 +12,13 @@ struct PairingUIState: Equatable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    /// Pro kontrolu aktualizací: zjištění, zda je bezpečné restartovat (bez silných vazeb).
+    static weak var current: AppModel?
+
+    var controlActivity: ControlActivity {
+        ControlActivity(sharingEnabled: sharingEnabled, acceptingInput: acceptingInput, remoteActive: isRemoteActive)
+    }
+
     @Published private(set) var settings: BridgeSettings
     @Published var bluetooth: BluetoothAvailability = .unknown
     @Published var connectionText = "Neaktivní"
@@ -52,6 +59,7 @@ final class AppModel: ObservableObject {
 
     init() {
         settings = store.load()
+        defer { AppModel.current = self }
         do {
             identity = try IdentityFileStore(url: IdentityFileStore.defaultURL()).loadOrCreate()
         } catch {

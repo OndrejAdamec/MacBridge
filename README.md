@@ -1,5 +1,9 @@
 # MacBridge – sdílení klávesnice a myši mezi dvěma Macy přes Bluetooth LE
 
+**[Stáhnout MacBridge v0.1.1 pro Intel a Apple Silicon](https://raw.githubusercontent.com/OndrejAdamec/MacBridge/main/downloads/MacBridge-v0.1.1.zip)**
+
+Verze 0.1.1 upravuje výšku nabídky po párování. Vyžaduje macOS 14 nebo novější. Aplikace má lokální podpis ad hoc a není notarizovaná. Po aktualizaci může být potřeba znovu udělit oprávnění.
+
 MacBridge je nativní menu bar aplikace (SwiftUI, Swift Package Manager), která umožní
 ovládat druhý Mac klávesnicí a myší prvního Macu. Spojení je **přímé přes Bluetooth LE
 (CoreBluetooth)** – nezávislé na Wi‑Fi, Ethernetu, IP adresách i VPN.

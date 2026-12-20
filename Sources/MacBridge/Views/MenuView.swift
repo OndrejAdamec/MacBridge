@@ -34,6 +34,7 @@ struct MenuView: View {
         }
         .padding(14)
         .frame(width: 340)
+        .menuWindowHugsContent()
     }
 
     private var header: some View {

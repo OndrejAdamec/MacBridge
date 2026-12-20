@@ -2,7 +2,7 @@ name: Publish MacBridge v0.1.1
 on:
   push:
     branches: [main]
-    paths: ['downloads/MacBridge-v0.1.1.zip']
+    paths: ['.github/workflows/release-v0.1.1.yml']
 permissions:
   contents: write
 jobs:
@@ -15,6 +15,6 @@ jobs:
         run: |
           set -euo pipefail
           file=MacBridge-v0.1.1.zip
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/downloads/$file?ref=$GITHUB_SHA" > "$file"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/downloads/$file" -o "$file"
           echo "a264ef12b27d1bca6125ccb919f03573f3860ad3fc1ba4b7c0508b823daa5453  $file" | sha256sum -c -
           gh release create v0.1.1 "$file" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MacBridge v0.1.1" --notes "Oprava výšky nabídky po párování. Pro Intel a Apple Silicon, macOS 14+. Prototyp s lokálním podpisem ad hoc bez notarizace."

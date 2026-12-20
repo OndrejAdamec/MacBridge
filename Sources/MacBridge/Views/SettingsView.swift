@@ -1,0 +1,144 @@
+import MacBridgeCore
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        TabView {
+            GeneralTab().tabItem { Label("Obecné", systemImage: "gearshape") }
+            ArrangementView().tabItem { Label("Uspořádání", systemImage: "rectangle.on.rectangle") }
+            DevicesTab().tabItem { Label("Zařízení", systemImage: "lock.shield") }
+            PermissionsTab().tabItem { Label("Oprávnění", systemImage: "hand.raised") }
+        }
+        .padding()
+    }
+}
+
+struct GeneralTab: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Form {
+            Picker("Role tohoto Macu", selection: Binding(get: { model.role }, set: { model.setRole($0) })) {
+                ForEach(DeviceRole.allCases, id: \.self) { Text($0.czechName).tag($0) }
+            }
+            .pickerStyle(.radioGroup)
+            Text("Ovladač je Mac s fyzickou klávesnicí a myší (např. Mac Pro). Přijímač je Mac, který se ovládá (např. Mac mini).")
+                .font(.caption).foregroundStyle(.secondary)
+            LabeledContent("Stav", value: model.connectionText)
+            LabeledContent("Bluetooth", value: model.bluetooth.czech)
+            LabeledContent("Otisk tohoto zařízení", value: model.fingerprint)
+            Section("Bezpečnost") {
+                Text("""
+                • Spojení je přímé přes Bluetooth LE, nezávislé na síti, VPN nebo IP.
+                • Komunikovat lze jen se spárovaným zařízením (ověření 6místným kódem), relace je šifrovaná (X25519 + ChaCha20-Poly1305, podpisy Ed25519).
+                • Sdílení i přijímání je po spuštění vždy vypnuté – zapíná ho uživatel.
+                • Nouzový návrat: \(EmergencyEscape.displayString) – vrátí vstup a vypne sdílení.
+                • Při výpadku spojení se ovladač do 1,5 s vrátí na lokální vstup a přijímač uvolní držené klávesy.
+                • Vstup se nikam neukládá ani neloguje.
+                """)
+                .font(.callout)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct DevicesTab: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Form {
+            Section("Důvěryhodná zařízení") {
+                if model.settings.trustedPeers.isEmpty {
+                    Text("Zatím žádné. Spárujte zařízení z menu MacBridge.").foregroundStyle(.secondary)
+                }
+                ForEach(model.settings.trustedPeers) { peer in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(peer.name)
+                            Text("Otisk \(peer.fingerprint) · spárováno \(peer.pairedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Odebrat", role: .destructive) { model.forget(peer) }
+                    }
+                }
+            }
+            if model.role == .controller {
+                Section("Přijímače v dosahu") {
+                    if model.discovered.isEmpty { Text("Hledám…").foregroundStyle(.secondary) }
+                    ForEach(model.discovered) { d in
+                        HStack {
+                            Text(d.name)
+                            Text("RSSI \(d.rssi)").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Spárovat") { model.pair(with: d) }.disabled(model.pairing != nil)
+                        }
+                    }
+                }
+            } else {
+                Section("Párování") {
+                    if model.pairingWindowOpen {
+                        Text("Párování je povoleno – na ovladači zvolte tento Mac a stiskněte „Spárovat“.")
+                    } else {
+                        Button("Povolit párování na 2 minuty") { model.openPairingWindow() }
+                    }
+                }
+            }
+            if model.pairing != nil {
+                Section { PairingBox() }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct PermissionsTab: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                Text("MacBridge nikdy sám nemění oprávnění. Tlačítko „Požádat“ jen vyvolá systémový dotaz; povolení udělujete v Nastavení systému → Soukromí a zabezpečení. Po udělení může být nutné aplikaci restartovat.")
+                    .font(.callout)
+            }
+            Section(model.role == .controller ? "Ovladač potřebuje" : "Přijímač potřebuje") {
+                row("Zpřístupnění (Accessibility)",
+                    detail: model.role == .controller ? "Aktivní event tap – zachycení a potlačení lokálního vstupu, posun kurzoru." : "Přehrávání událostí klávesnice a myši (CGEvent).",
+                    ok: model.permissions.accessibility,
+                    request: PermissionStatus.requestAccessibility, pane: .accessibility)
+                if model.role == .controller {
+                    row("Sledování vstupu (Input Monitoring)", detail: "Čtení událostí klávesnice a myši.",
+                        ok: model.permissions.inputMonitoring,
+                        request: PermissionStatus.requestInputMonitoring, pane: .inputMonitoring)
+                } else {
+                    row("Odesílání událostí", detail: "Systémová kontrola CGPreflightPostEventAccess (bývá součástí Zpřístupnění).",
+                        ok: model.permissions.postEvents,
+                        request: PermissionStatus.requestPostEvents, pane: .accessibility)
+                }
+                row("Bluetooth", detail: "Přímé spojení obou Maců. Systém se zeptá při prvním použití.",
+                    ok: model.bluetooth == .ready, request: nil, pane: .bluetooth)
+            }
+            Section {
+                Button("Znovu zkontrolovat") { model.refreshPermissions() }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func row(_ title: String, detail: String, ok: Bool, request: (() -> Void)?, pane: PermissionStatus.Pane) -> some View {
+        HStack(alignment: .top) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle")
+                .foregroundStyle(ok ? .green : .orange)
+            VStack(alignment: .leading) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !ok, let request { Button("Požádat") { request() } }
+            Button("Otevřít Nastavení") { PermissionStatus.open(pane) }
+        }
+    }
+}

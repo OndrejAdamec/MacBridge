@@ -1,0 +1,137 @@
+import CoreGraphics
+import Foundation
+
+/// Stavový automat zachytávání na ovladači. Je jediným zdrojem pravdy o tom, zda je vstup
+/// přesměrován na přijímač. Každý přechod vrací seznam efektů, které aplikace provede
+/// (odpojení/připojení kurzoru, odeslání zpráv, notifikace UI).
+///
+/// Klíčová vlastnost: návrat na lokální vstup – ať už hranou, nouzovou zkratkou, výpadkem
+/// nebo zastavením – vždy vede přes `exitToLocal`, který vrátí kompletní úklid
+/// (`.send(.leave)`, `.attachCursor`, `.modeChanged(false)`), a to právě jednou.
+public struct CaptureStateMachine {
+    public enum Effect: Equatable {
+        /// Zaparkovat lokální kurzor a odpojit ho od pohybu myši.
+        case detachCursor(park: CGPoint)
+        /// Znovu připojit kurzor k myši (a případně ho přesunout).
+        case attachCursor(warpTo: CGPoint?)
+        /// Odeslat ihned (pořadí je zachováno).
+        case send(SecureMessage)
+        /// Odeslat pohyb – smí se slučovat.
+        case move(SecureMessage)
+        case modeChanged(remote: Bool, reason: String?)
+    }
+
+    public private(set) var router: EdgeRouter
+    public private(set) var isRemote = false
+    public private(set) var canEnter = false
+    /// Tlačítka myši stisknutá během ovládání přijímače.
+    public private(set) var remoteButtons: Set<MouseButtonNumber> = []
+    /// Poslední známé modifikátory během ovládání přijímače.
+    public private(set) var remoteFlags: UInt64 = 0
+
+    public init(local: CGRect, remote: CGRect, placement: Placement) {
+        router = EdgeRouter(local: local, remote: remote, placement: placement)
+    }
+
+    public mutating func updateGeometry(local: CGRect, remote: CGRect, placement: Placement) {
+        router.local = local
+        router.remote = remote
+        router.placement = placement
+    }
+
+    /// Smí kurzor přejít na přijímač? Při `false` se okamžitě vrátí lokálně.
+    public mutating func setCanEnter(_ value: Bool, reason: String) -> [Effect] {
+        canEnter = value
+        return value ? [] : exitToLocal(reason: reason, warpTo: nil)
+    }
+
+    /// Pohyb myši v lokálním režimu. `passThrough` = doručit událost lokálně.
+    /// Přechod je zakázán, pokud je držené tlačítko myši nebo modifikátor (⇧⌃⌥⌘fn).
+    public mutating func localMouseMoved(to point: CGPoint, delta: CGVector, buttonsDown: Bool,
+                                         flags: UInt64) -> (passThrough: Bool, effects: [Effect]) {
+        guard !isRemote else { return (false, remoteMouseMoved(dx: Int64(delta.dx), dy: Int64(delta.dy))) }
+        guard canEnter, !buttonsDown, flags & ModifierBits.held == 0 else { return (true, []) }
+        guard case let .enterRemote(rp, park) = router.localMouseMoved(to: point, delta: delta) else { return (true, []) }
+        isRemote = true
+        remoteButtons = []
+        remoteFlags = 0
+        return (false, [.detachCursor(park: park),
+                        .send(.enter(x: Float(rp.x), y: Float(rp.y))),
+                        .modeChanged(remote: true, reason: nil)])
+    }
+
+    /// Pohyb myši v režimu přijímače. Návrat hranou je blokován, dokud je na přijímači
+    /// drženo tlačítko (tažení) nebo modifikátor – kurzor se jen ořízne u hrany.
+    public mutating func remoteMouseMoved(dx: Int64, dy: Int64) -> [Effect] {
+        guard isRemote else { return [] }
+        let allowReturn = remoteButtons.isEmpty && remoteFlags & ModifierBits.held == 0
+        switch router.remoteMouseMoved(delta: CGVector(dx: CGFloat(dx), dy: CGFloat(dy)), allowReturn: allowReturn) {
+        case .moveRemote(let p):
+            return [.move(.mouseMove(x: Float(p.x), y: Float(p.y), dx: Int16(clamping: dx), dy: Int16(clamping: dy)))]
+        case .returnLocal(let p):
+            return exitToLocal(reason: nil, warpTo: p)
+        default:
+            return []
+        }
+    }
+
+    public mutating func remoteButton(_ button: MouseButtonNumber, down: Bool, clickState: UInt8) -> [Effect] {
+        guard isRemote else { return [] }
+        if down { remoteButtons.insert(button) } else { remoteButtons.remove(button) }
+        let p = router.remotePoint ?? .zero
+        return [.send(.mouseButton(button: button, down: down, clickState: max(clickState, 1), x: Float(p.x), y: Float(p.y)))]
+    }
+
+    /// Klávesy, modifikátory a scroll během ovládání přijímače.
+    public mutating func remoteInput(_ message: SecureMessage) -> [Effect] {
+        guard isRemote else { return [] }
+        switch message {
+        case let .key(_, _, flags, _), let .flagsChanged(_, flags): remoteFlags = flags
+        default: break
+        }
+        return [.send(message)]
+    }
+
+    /// Jediná cesta zpět na lokální vstup. Idempotentní: v lokálním režimu nevrací nic.
+    public mutating func exitToLocal(reason: String?, warpTo: CGPoint?) -> [Effect] {
+        guard isRemote else { return [] }
+        isRemote = false
+        router.forceLocal()
+        remoteButtons = []
+        remoteFlags = 0
+        return [.send(.leave), .attachCursor(warpTo: warpTo), .modeChanged(remote: false, reason: reason)]
+    }
+}
+
+/// Omezená fronta odchozích BLE paketů. Při přeplnění nebo „zaseknutí“ (nejstarší paket
+/// čeká příliš dlouho) se nesmí nic tiše zahodit – volající má spojení uzavřít (fail closed),
+/// aby přijímač uvolnil držený vstup a nedoručovaly se zastaralé události.
+public struct BoundedOutbox {
+    public let capacity: Int
+    public let maxAge: TimeInterval
+    private var items: [(packet: Data, enqueued: TimeInterval)] = []
+
+    public init(capacity: Int = 256, maxAge: TimeInterval = 1.0) {
+        self.capacity = capacity
+        self.maxAge = maxAge
+    }
+
+    public var count: Int { items.count }
+    public var isEmpty: Bool { items.isEmpty }
+    public var first: Data? { items.first?.packet }
+
+    /// Vloží všechny pakety, nebo žádný. `false` = přeplnění (fronta zůstane beze změny).
+    public mutating func enqueue(_ packets: [Data], now: TimeInterval) -> Bool {
+        guard items.count + packets.count <= capacity else { return false }
+        items.append(contentsOf: packets.map { ($0, now) })
+        return true
+    }
+
+    public mutating func removeFirst() { if !items.isEmpty { items.removeFirst() } }
+    public mutating func clear() { items.removeAll() }
+
+    public func isStalled(now: TimeInterval) -> Bool {
+        guard let oldest = items.first else { return false }
+        return now - oldest.enqueued > maxAge
+    }
+}

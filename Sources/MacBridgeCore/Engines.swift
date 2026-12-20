@@ -1,0 +1,385 @@
+import Foundation
+
+// Protokolová logika obou stran nezávislá na přenosu (BLE) a na systémovém vstupu.
+// Aplikace jen doručuje zprávy, volá `tick` a provádí výstupy.
+
+public enum EngineOutput: Equatable {
+    /// Odeslat zprávu protějšku.
+    case send(LinkMessage)
+    /// Přehrát vstupní událost (jen přijímač).
+    case inject(SecureMessage)
+    /// Zobrazit kód k porovnání.
+    case pairingCode(code: String, peerName: String)
+    /// Párování dokončeno – OBĚ strany potvrdily shodu kódu. Teprve teď se protějšek uloží.
+    case trust(TrustedPeer)
+    /// Protějšek potvrdil shodu kódu (autentizovaně), čeká se na místního uživatele.
+    case peerConfirmedPairing
+    /// Párování skončilo bez uložení důvěry (odmítnutí, vypršení, odpojení, chyba).
+    case pairingAborted(reason: String)
+    case sessionEstablished(peerKey: Data)
+    case remoteDisplay(x: Double, y: Double, width: Double, height: Double, name: String)
+    case receiverAccepting(Bool)
+    /// Ovladač se musí okamžitě vrátit na lokální vstup.
+    case failback(reason: String)
+    /// Ukončit spojení (např. nedůvěryhodný protějšek).
+    case disconnect(reason: String)
+    case info(String)
+}
+
+/// Stav rozpracovaného párování sdílený oběma stranami: důvěra se uloží až po
+/// potvrzení místním uživatelem I autentizovaném potvrzení protějšku (v libovolném pořadí).
+struct PendingConfirmation {
+    var local = false
+    var peer = false
+    var both: Bool { local && peer }
+}
+
+// MARK: - Přijímač
+
+public final class ReceiverEngine {
+    private let identity: DeviceIdentity
+    private let name: String
+    private let isTrusted: (Data) -> Bool
+
+    private var pairingUntil: TimeInterval?
+    private var responder: PairingResponder?
+    private var confirmation = PendingConfirmation()
+    private var channel: SecureChannel?
+    private var watchdog = LinkWatchdog(timeout: SafetyTimings.receiverRelease)
+    private var held = HeldInputState()
+    private var pointer: (x: Float, y: Float) = (0, 0)
+    private var display: SecureMessage?
+
+    /// Uživatel povolil přijímání vstupu (a aplikace má oprávnění).
+    public private(set) var accepting = false
+
+    public init(identity: DeviceIdentity, name: String, isTrusted: @escaping (Data) -> Bool) {
+        self.identity = identity
+        self.name = name
+        self.isTrusted = isTrusted
+    }
+
+    public var hasSession: Bool { channel?.peerConfirmed == true }
+    public var sessionPeerKey: Data? { channel?.peerIdentityKey }
+    public var isPairingWindowOpen: Bool { pairingUntil != nil }
+    public var isPairingInProgress: Bool { responder != nil }
+    public var heldState: HeldInputState { held }
+
+    public func openPairingWindow(now: TimeInterval) {
+        pairingUntil = now + SafetyTimings.pairingWindow
+        clearPending()
+    }
+
+    private func clearPending() {
+        responder = nil
+        confirmation = PendingConfirmation()
+    }
+
+    private func closePairingWindow() {
+        pairingUntil = nil
+        clearPending()
+    }
+
+    /// Ukončí rozpracované párování bez uložení důvěry.
+    private func abortPairing(_ reason: String, notifyPeer: Bool) -> [EngineOutput] {
+        let wasPairing = responder != nil || pairingUntil != nil
+        closePairingWindow()
+        guard wasPairing else { return [] }
+        return (notifyPeer ? [.send(.pairReject(reason: reason))] : []) + [.pairingAborted(reason: reason)]
+    }
+
+    public func setAccepting(_ value: Bool) -> [EngineOutput] {
+        accepting = value
+        var out = value ? [] : releaseAll()
+        out += sendSecure(.receiverState(accepting: value))
+        return out
+    }
+
+    public func setDisplay(x: Double, y: Double, width: Double, height: Double) -> [EngineOutput] {
+        display = .displayInfo(x: x, y: y, width: width, height: height, name: name)
+        return display.map { sendSecure($0) } ?? []
+    }
+
+    /// Uživatel na přijímači potvrdil, že se kódy shodují.
+    public func confirmPairing() -> [EngineOutput] {
+        guard let r = responder, r.result != nil, !confirmation.local, let msg = r.confirmationMessage() else { return [] }
+        confirmation.local = true
+        // Uložit důvěru (pokud už potvrdil i protějšek) DŘÍV, než odejde naše potvrzení –
+        // protějšek pak může okamžitě zahájit relaci a ta musí najít uložený klíč.
+        let finished = finishPairingIfBothConfirmed()
+        let trust = finished.filter { if case .trust = $0 { return true } else { return false } }
+        let rest = finished.filter { if case .trust = $0 { return false } else { return true } }
+        return trust + [.send(msg)] + rest
+    }
+
+    public func rejectPairing() -> [EngineOutput] {
+        abortPairing("Uživatel na přijímači párování zrušil.", notifyPeer: true)
+    }
+
+    private func finishPairingIfBothConfirmed() -> [EngineOutput] {
+        guard confirmation.both, let result = responder?.result else { return [] }
+        let peer = TrustedPeer(publicKey: result.peerIdentityKey, name: result.peerName)
+        closePairingWindow()
+        return [.trust(peer)]
+    }
+
+    public func handle(_ message: LinkMessage, now: TimeInterval) -> [EngineOutput] {
+        switch message {
+        case .pairCommit(let commit):
+            guard let until = pairingUntil, now <= until else {
+                return [.send(.pairReject(reason: "Na přijímači není povoleno párování."))]
+            }
+            let r = PairingResponder(identity: identity, name: name)
+            responder = r
+            confirmation = PendingConfirmation()
+            guard let reply = try? r.handle(commit: commit) else { return [] }
+            return [.send(reply)]
+        case .pairReveal(let reveal):
+            guard let r = responder else { return [] }
+            do {
+                try r.handle(reveal: reveal)
+            } catch {
+                return abortPairing("Ověření párování selhalo.", notifyPeer: true)
+            }
+            guard let result = r.result else { return [] }
+            return [.pairingCode(code: result.code, peerName: result.peerName)]
+        case .pairConfirm(let tag):
+            guard let r = responder, r.result != nil else { return [] }
+            guard r.verifyPeerConfirmation(tag) else {
+                return abortPairing("Neplatné potvrzení párování.", notifyPeer: true)
+            }
+            confirmation.peer = true
+            return [.peerConfirmedPairing] + finishPairingIfBothConfirmed()
+        case .pairReject(let reason):
+            return abortPairing(reason, notifyPeer: false)
+        case .sessionInit(let m):
+            do {
+                let (reply, ch) = try SessionResponder.handle(initMessage: m, identity: identity, isTrusted: isTrusted)
+                // Nahrazení relace: nejdřív uvolnit vše držené ze staré relace (a skutečně to přehrát).
+                let released = releaseAll()
+                channel = ch
+                watchdog.reset()
+                return released + [.send(reply)]
+            } catch {
+                return [.send(.sessionReject(reason: "Ovladač není spárovaný s tímto Macem.")),
+                        .disconnect(reason: "Nedůvěryhodné zařízení")]
+            }
+        case let .secure(counter, sealed):
+            guard let channel, let msg = try? channel.open(counter: counter, sealed: sealed) else { return [] }
+            watchdog.noteActivity(at: now)
+            return handleSecure(msg, peer: channel.peerIdentityKey)
+        case .pairResponse, .sessionAccept, .sessionReject:
+            return []
+        }
+    }
+
+    private func handleSecure(_ msg: SecureMessage, peer: Data) -> [EngineOutput] {
+        switch msg {
+        case .hello:
+            var out: [EngineOutput] = [.sessionEstablished(peerKey: peer)]
+            if let display { out += sendSecure(display) }
+            out += sendSecure(.receiverState(accepting: accepting))
+            return out
+        case .heartbeat(let seq):
+            return sendSecure(.heartbeatAck(seq: seq))
+        case .leave, .releaseAll:
+            return releaseAll()
+        case .displayInfo, .receiverState, .heartbeatAck:
+            return []
+        default:
+            guard msg.isInputEvent, accepting else { return [] }
+            switch msg {
+            case let .mouseMove(x, y, _, _), let .enter(x, y), let .mouseButton(_, _, _, x, y):
+                pointer = (x, y)
+            default: break
+            }
+            return held.apply(msg) ? [.inject(msg)] : []
+        }
+    }
+
+    /// Volat periodicky (např. 10×/s).
+    public func tick(now: TimeInterval) -> [EngineOutput] {
+        var out: [EngineOutput] = []
+        if let until = pairingUntil, now > until {
+            out += abortPairing("Okno pro párování vypršelo.", notifyPeer: responder != nil)
+        }
+        if watchdog.isExpired(at: now), !held.isEmpty {
+            out += releaseAll()
+            out.append(.info("Spojení se odmlčelo – držené klávesy uvolněny."))
+        }
+        return out
+    }
+
+    /// Spojení zaniklo (BLE odpojení).
+    public func disconnected() -> [EngineOutput] {
+        var out = releaseAll()
+        if responder != nil { out += abortPairing("Spojení přerušeno během párování.", notifyPeer: false) }
+        channel = nil
+        watchdog.reset()
+        return out
+    }
+
+    private func releaseAll() -> [EngineOutput] {
+        let msgs = held.releaseMessages(x: pointer.x, y: pointer.y)
+        held.reset()
+        return msgs.map { .inject($0) }
+    }
+
+    private func sendSecure(_ m: SecureMessage) -> [EngineOutput] {
+        guard let channel, channel.peerConfirmed, let sealed = try? channel.seal(m) else { return [] }
+        return [.send(sealed)]
+    }
+}
+
+// MARK: - Ovladač
+
+public final class ControllerEngine {
+    private let identity: DeviceIdentity
+    private let name: String
+    private let isTrusted: (Data) -> Bool
+
+    private var initiator: PairingInitiator?
+    private var pairingDeadline: TimeInterval = 0
+    private var confirmation = PendingConfirmation()
+    private var sessionInitiator: SessionInitiator?
+    private var channel: SecureChannel?
+    private var watchdog = LinkWatchdog(timeout: SafetyTimings.controllerFailback)
+    private var lastHeartbeatSent: TimeInterval = 0
+    private var heartbeatSeq: UInt32 = 0
+
+    public init(identity: DeviceIdentity, name: String, isTrusted: @escaping (Data) -> Bool) {
+        self.identity = identity
+        self.name = name
+        self.isTrusted = isTrusted
+    }
+
+    public var hasSession: Bool { channel != nil }
+    public var sessionPeerKey: Data? { channel?.peerIdentityKey }
+    public var isPairing: Bool { initiator != nil }
+
+    public func beginPairing(now: TimeInterval) -> [EngineOutput] {
+        let i = PairingInitiator(identity: identity, name: name)
+        initiator = i
+        pairingDeadline = now + SafetyTimings.pairingWindow
+        confirmation = PendingConfirmation()
+        return [.send(i.start())]
+    }
+
+    private func abortPairing(_ reason: String, notifyPeer: Bool) -> [EngineOutput] {
+        guard initiator != nil else { return [] }
+        initiator = nil
+        confirmation = PendingConfirmation()
+        return (notifyPeer ? [.send(.pairReject(reason: reason))] : []) + [.pairingAborted(reason: reason)]
+    }
+
+    public func cancelPairing() -> [EngineOutput] {
+        abortPairing("Uživatel na ovladači párování zrušil.", notifyPeer: true)
+    }
+
+    public func confirmPairing() -> [EngineOutput] {
+        guard let i = initiator, i.result != nil, !confirmation.local, let msg = i.confirmationMessage() else { return [] }
+        confirmation.local = true
+        // Uložit důvěru (pokud už potvrdil i protějšek) DŘÍV, než odejde naše potvrzení –
+        // protějšek pak může okamžitě zahájit relaci a ta musí najít uložený klíč.
+        let finished = finishPairingIfBothConfirmed()
+        let trust = finished.filter { if case .trust = $0 { return true } else { return false } }
+        let rest = finished.filter { if case .trust = $0 { return false } else { return true } }
+        return trust + [.send(msg)] + rest
+    }
+
+    private func finishPairingIfBothConfirmed() -> [EngineOutput] {
+        guard confirmation.both, let result = initiator?.result else { return [] }
+        initiator = nil
+        confirmation = PendingConfirmation()
+        // Pořadí je důležité: .trust se zpracuje (uloží) dřív, než se odešle zahájení relace.
+        return [.trust(TrustedPeer(publicKey: result.peerIdentityKey, name: result.peerName))] + beginSession()
+    }
+
+    public func beginSession() -> [EngineOutput] {
+        let s = SessionInitiator(identity: identity, isTrusted: isTrusted)
+        sessionInitiator = s
+        guard let m = try? s.start() else { return [] }
+        return [.send(m)]
+    }
+
+    public func handle(_ message: LinkMessage, now: TimeInterval) -> [EngineOutput] {
+        switch message {
+        case .pairResponse(let response):
+            guard let i = initiator, i.result == nil else { return [] }
+            guard let reveal = try? i.handle(response: response), let result = i.result else {
+                return abortPairing("Neplatná odpověď při párování.", notifyPeer: true)
+            }
+            return [.send(reveal), .pairingCode(code: result.code, peerName: result.peerName)]
+        case .pairConfirm(let tag):
+            guard let i = initiator, i.result != nil else { return [] }
+            guard i.verifyPeerConfirmation(tag) else {
+                return abortPairing("Neplatné potvrzení párování.", notifyPeer: true)
+            }
+            confirmation.peer = true
+            return [.peerConfirmedPairing] + finishPairingIfBothConfirmed()
+        case .pairReject(let reason):
+            return abortPairing(reason, notifyPeer: false)
+        case .sessionAccept(let accept):
+            guard let s = sessionInitiator else { return [] }
+            sessionInitiator = nil
+            do {
+                let ch = try s.handle(accept: accept)
+                channel = ch
+                watchdog.noteActivity(at: now)
+                var out: [EngineOutput] = []
+                if let hello = try? ch.seal(.hello) { out.append(.send(hello)) }
+                out.append(.sessionEstablished(peerKey: ch.peerIdentityKey))
+                return out
+            } catch {
+                return [.disconnect(reason: "Přijímač není důvěryhodný nebo neprošel ověřením.")]
+            }
+        case .sessionReject(let reason):
+            sessionInitiator = nil
+            return [.disconnect(reason: reason)]
+        case let .secure(counter, sealed):
+            guard let channel, let msg = try? channel.open(counter: counter, sealed: sealed) else { return [] }
+            watchdog.noteActivity(at: now)
+            switch msg {
+            case let .displayInfo(x, y, w, h, name): return [.remoteDisplay(x: x, y: y, width: w, height: h, name: name)]
+            case .receiverState(let accepting): return [.receiverAccepting(accepting)]
+            default: return []
+            }
+        case .pairCommit, .pairReveal, .sessionInit:
+            return []
+        }
+    }
+
+    /// Odeslat vstupní nebo řídicí zprávu přijímači.
+    public func send(_ message: SecureMessage) -> [EngineOutput] {
+        guard let channel, let sealed = try? channel.seal(message) else { return [] }
+        return [.send(sealed)]
+    }
+
+    /// Volat periodicky (≥ 10×/s). `isRemote` = ovladač právě ovládá přijímač.
+    public func tick(now: TimeInterval, isRemote: Bool) -> [EngineOutput] {
+        var out: [EngineOutput] = []
+        if initiator != nil, now > pairingDeadline {
+            out += abortPairing("Párování vypršelo.", notifyPeer: true)
+        }
+        guard channel != nil else {
+            return out + (isRemote ? [.failback(reason: "Spojení není navázáno.")] : [])
+        }
+        if now - lastHeartbeatSent >= SafetyTimings.heartbeatInterval {
+            lastHeartbeatSent = now
+            heartbeatSeq &+= 1
+            out += send(.heartbeat(seq: heartbeatSeq))
+        }
+        if isRemote, watchdog.isExpired(at: now) {
+            out.append(.failback(reason: "Přijímač neodpovídá."))
+        }
+        return out
+    }
+
+    public func disconnected() -> [EngineOutput] {
+        let aborted = abortPairing("Spojení přerušeno během párování.", notifyPeer: false)
+        channel = nil
+        sessionInitiator = nil
+        watchdog.reset()
+        return aborted + [.failback(reason: "Bluetooth spojení přerušeno.")]
+    }
+}

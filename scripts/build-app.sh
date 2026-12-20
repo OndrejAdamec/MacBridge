@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${VERSION:-0.1.2}"
+VERSION="${VERSION:-0.1.3}"
 BUILD="${BUILD:-$(date +%Y%m%d%H%M)}"
 # Explicitní volba má přednost. Bez místní konfigurace použij ad hoc.
 if [[ -z "${SIGN_IDENTITY:-}" ]]; then

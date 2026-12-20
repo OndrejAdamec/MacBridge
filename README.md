@@ -2,13 +2,13 @@
 
 # MacBridge – sdílení klávesnice a myši mezi dvěma Macy přes Bluetooth LE
 
-**[Stáhnout MacBridge v0.1.2 pro Intel a Apple Silicon](https://github.com/OndrejAdamec/MacBridge/releases/download/v0.1.2/MacBridge-v0.1.2.zip)**
+**[Stáhnout MacBridge v0.1.3 pro Intel a Apple Silicon](https://github.com/OndrejAdamec/MacBridge/releases/download/v0.1.3/MacBridge-v0.1.3.zip)**
 
 [Soukromí](PRIVACY.md) · [Bezpečnost](SECURITY.md) · [Licence MIT](LICENSE) · [Licence Sparkle](Resources/Sparkle-LICENSE.txt)
 
 Vyžaduje macOS 14 nebo novější. Aplikace má vlastní podpis a není notarizovaná. Po aktualizaci může být potřeba znovu udělit oprávnění.
 
-Verze **0.1.2** přidává kontrolu a volitelnou instalaci aktualizací – viz [Aktualizace](#aktualizace). Z 0.1.1 na 0.1.2 je nutné přejít **ručně**, protože 0.1.1 aktualizovat neumí.
+**Novinky v 0.1.3** – Přijímač kontroluje pouze odesílání událostí a Bluetooth. Při ztrátě potřebného oprávnění se sdílení nebo přijímání vypne. Rozsah oprávnění pro odesílání událostí určuje macOS. Z verze 0.1.2 použijte **Zkontrolovat aktualizace…**, z 0.1.1 nainstalujte nový ZIP ručně.
 
 MacBridge je nativní menu bar aplikace (SwiftUI, Swift Package Manager), která umožní
 ovládat druhý Mac klávesnicí a myší prvního Macu. Spojení je **přímé přes Bluetooth LE
@@ -114,7 +114,7 @@ Skript spustí testy, sestaví release pro **arm64 + x86_64**, ověří, že bin
 složí `dist/MacBridge.app`, vloží do ní `Sparkle.framework` (ověří, že je univerzální a má platný
 podpis), upraví rpath, zkontroluje připnutý veřejný klíč a kanál v Info.plist (jinak skončí chybou),
 podepíše aplikaci, ověří ji `codesign --verify --deep --strict` a vytvoří `dist/MacBridge.zip`
-pro přenos na druhý Mac. Výchozí verze je 0.1.2 (`VERSION=… scripts/build-app.sh` ji změní).
+pro přenos na druhý Mac. Výchozí verze je 0.1.3 (`VERSION=… scripts/build-app.sh` ji změní).
 
 Sparkle **2.10.1** je připnutý v `Package.swift` jako binární balíček SwiftPM (URL + kontrolní
 součet SHA‑256); při prvním sestavení se stáhne z GitHubu projektu Sparkle.
@@ -190,7 +190,7 @@ nalezená verze a volby (UserDefaults `MacBridge.updates.v1`).
 
 ### Vydání nové verze (správce)
 
-1. Zvyšte verzi: `VERSION=0.1.3 scripts/build-app.sh` (nebo upravte výchozí hodnotu ve skriptu).
+1. Zvyšte verzi: `VERSION=0.1.4 scripts/build-app.sh` (nebo upravte výchozí hodnotu ve skriptu).
 2. `scripts/sign-release.sh` – vytvoří `dist/release/MacBridge-vX.Y.Z.zip` a `dist/release/appcast.xml`,
    oba podepíše klíčem EdDSA z Klíčenky (účet `MacBridge-OndrejAdamec-updates`) a podpisy ověří.
    Nic nepublikuje. Pokud klíč v Klíčence není nebo neodpovídá připnutému klíči, skončí chybou.
@@ -343,7 +343,7 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
   (např. přemapovaná tlačítka se přenesou až ve výsledné podobě).
 - Thunderbolt, schránka a soubory jsou odloženy.
 - **Aktualizace**: pokud není dostupný podepsaný `appcast.xml`, funguje
-  jen kontrola přes GitHub API. Verze 0.1.1 aktualizace neumí, 0.1.2 je nutné nainstalovat ručně.
+  jen kontrola přes GitHub API. Verze 0.1.1 aktualizace neumí, přechod z ní vyžaduje ruční instalaci.
   Instalace přes Sparkle s podpisem ad hoc / vlastním certifikátem nebyla ověřena na živém systému;
   aplikace není notarizovaná a Gatekeeper ji při prvním spuštění může blokovat.
 

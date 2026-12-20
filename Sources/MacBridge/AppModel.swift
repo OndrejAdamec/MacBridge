@@ -33,7 +33,8 @@ final class AppModel: ObservableObject {
     @Published var pairingWindowOpen = false
     @Published var discovered: [DiscoveredReceiver] = []
     @Published var lastMessage: String?
-    @Published var permissions = PermissionStatus.current()
+    /// Do první kontroly bezpečně „nic nepovoleno“; zjišťuje se jen to, co potřebuje aktuální role.
+    @Published var permissions = PermissionSnapshot.unknown(role: .controller)
     @Published var remoteRect: CGRect?
     @Published var remoteName: String?
     @Published var localBounds = Displays.unionBounds()
@@ -66,6 +67,7 @@ final class AppModel: ObservableObject {
             identity = nil
             identityError = "Nelze vytvořit identitu zařízení: \(error.localizedDescription)"
         }
+        permissions = PermissionActions.snapshot(for: settings.role)
         startServices()
 
         observers.append(NotificationCenter.default.addObserver(
@@ -129,6 +131,8 @@ final class AppModel: ObservableObject {
         settings.role = role
         store.save(settings)
         connectionText = "Neaktivní"
+        // Nová role = nový výčet oprávnění; dotazy pro starou roli se už neprovádějí.
+        permissions = PermissionActions.snapshot(for: role)
         startServices()
     }
 
@@ -136,8 +140,8 @@ final class AppModel: ObservableObject {
 
     func setSharing(_ on: Bool) {
         refreshPermissions()
-        if on && !permissions.controllerReady {
-            lastMessage = "Chybí oprávnění Zpřístupnění a/nebo Sledování vstupu – viz Nastavení → Oprávnění."
+        if on && !PermissionGuard.canArm(permissions) {
+            lastMessage = (permissions.czechMissingSummary ?? "Chybí oprávnění") + " – viz Nastavení → Oprávnění."
             sharingEnabled = false
             return
         }
@@ -147,8 +151,8 @@ final class AppModel: ObservableObject {
 
     func setAccepting(_ on: Bool) {
         refreshPermissions()
-        if on && !permissions.receiverReady {
-            lastMessage = "Chybí oprávnění Zpřístupnění pro přehrávání vstupu – viz Nastavení → Oprávnění."
+        if on && !PermissionGuard.canArm(permissions) {
+            lastMessage = (permissions.czechMissingSummary ?? "Chybí oprávnění") + " – viz Nastavení → Oprávnění."
             acceptingInput = false
             return
         }
@@ -193,8 +197,30 @@ final class AppModel: ObservableObject {
     }
 
     func refreshPermissions() {
-        let p = PermissionStatus.current()
+        let p = PermissionActions.snapshot(for: settings.role)
         if p != permissions { permissions = p }
+        // Odebrané oprávnění = okamžitě vypnout aktivní režim (žádné falešné „připraveno“).
+        switch settings.role {
+        case .controller:
+            if let reason = PermissionGuard.disarmReason(armed: sharingEnabled, snapshot: p) {
+                lastMessage = reason
+                controller?.returnToLocal()
+                sharingEnabled = false
+                controller?.setSharing(false)
+            }
+        case .receiver:
+            if let reason = PermissionGuard.disarmReason(armed: acceptingInput, snapshot: p) {
+                lastMessage = reason
+                acceptingInput = false
+                receiver?.setAccepting(false)
+            }
+        }
+    }
+
+    /// Systémový dotaz na oprávnění – jen pro oprávnění aktuální role.
+    func requestPermission(_ kind: PermissionKind) {
+        PermissionActions.request(kind, role: settings.role)
+        refreshPermissions()
     }
 
     private func screensChanged() {

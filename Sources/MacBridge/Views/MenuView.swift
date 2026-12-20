@@ -114,9 +114,8 @@ struct MenuView: View {
             }
             .font(.caption)
         }
-        if !model.permissions.controllerReady {
-            Label("Chybí oprávnění (Zpřístupnění / Sledování vstupu)", systemImage: "hand.raised")
-                .font(.caption).foregroundStyle(.orange)
+        if let missing = model.permissions.czechMissingSummary {
+            Label(missing, systemImage: "hand.raised").font(.caption).foregroundStyle(.orange)
         }
         if model.settings.trustedPeers.isEmpty || model.pairing != nil {
             discoveredList
@@ -142,8 +141,8 @@ struct MenuView: View {
     @ViewBuilder private var receiverSection: some View {
         Toggle("Přijímat vstup z ovladače", isOn: Binding(get: { model.acceptingInput }, set: { model.setAccepting($0) }))
             .toggleStyle(.switch)
-        if !model.permissions.receiverReady {
-            Label("Chybí oprávnění Zpřístupnění", systemImage: "hand.raised").font(.caption).foregroundStyle(.orange)
+        if let missing = model.permissions.czechMissingSummary {
+            Label(missing, systemImage: "hand.raised").font(.caption).foregroundStyle(.orange)
         }
         if model.pairingWindowOpen {
             Label("Párování povoleno (2 min). Na ovladači zvolte „Spárovat“.", systemImage: "timer").font(.caption)

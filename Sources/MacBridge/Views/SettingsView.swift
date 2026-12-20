@@ -38,7 +38,7 @@ struct GeneralTab: View {
                     .disabled(!updates.canInstall)
                 Text("Výchozí stav: vypnuto. Po zapnutí se ověřená aktualizace stáhne na pozadí a nainstaluje se při ukončení MacBridge – nikdy během sdílení, přijímání nebo ovládání.")
                     .font(.caption).foregroundStyle(.secondary)
-                Label("Po každé aktualizaci (i ruční) je kvůli podpisu ad hoc nutné v Nastavení systému → Soukromí a zabezpečení znovu povolit Zpřístupnění (a na ovladači Sledování vstupu): MacBridge odeberte (–) a přidejte znovu. Do té doby sdílení nepůjde zapnout.", systemImage: "exclamationmark.triangle")
+                Label("Po každé aktualizaci (i ruční) je kvůli podpisu ad hoc nutné v Nastavení systému → Soukromí a zabezpečení znovu povolit oprávnění (ovladač: Zpřístupnění a Sledování vstupu; přijímač: odesílání událostí): MacBridge odeberte (–) a přidejte znovu. Do té doby sdílení ani přijímání nepůjde zapnout.", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
                 if let reason = updates.installUnavailableReason {
                     Text(reason).font(.caption).foregroundStyle(.secondary)
@@ -130,25 +130,22 @@ struct PermissionsTab: View {
     var body: some View {
         Form {
             Section {
-                Text("MacBridge nikdy sám nemění oprávnění. Tlačítko „Požádat“ jen vyvolá systémový dotaz; povolení udělujete v Nastavení systému → Soukromí a zabezpečení. Po udělení může být nutné aplikaci restartovat.")
+                Text("MacBridge nikdy sám nemění oprávnění. Tlačítko „Požádat“ jen vyvolá systémový dotaz; povolení udělujete v Nastavení systému → Soukromí a zabezpečení. Po udělení může být nutné aplikaci restartovat. Plný přístup k disku není potřeba.")
                     .font(.callout)
             }
             Section(model.role == .controller ? "Ovladač potřebuje" : "Přijímač potřebuje") {
-                row("Zpřístupnění (Accessibility)",
-                    detail: model.role == .controller ? "Aktivní event tap – zachycení a potlačení lokálního vstupu, posun kurzoru." : "Přehrávání událostí klávesnice a myši (CGEvent).",
-                    ok: model.permissions.accessibility,
-                    request: PermissionStatus.requestAccessibility, pane: .accessibility)
-                if model.role == .controller {
-                    row("Sledování vstupu (Input Monitoring)", detail: "Čtení událostí klávesnice a myši.",
-                        ok: model.permissions.inputMonitoring,
-                        request: PermissionStatus.requestInputMonitoring, pane: .inputMonitoring)
-                } else {
-                    row("Odesílání událostí", detail: "Systémová kontrola CGPreflightPostEventAccess (bývá součástí Zpřístupnění).",
-                        ok: model.permissions.postEvents,
-                        request: PermissionStatus.requestPostEvents, pane: .accessibility)
+                ForEach(model.permissions.required, id: \.self) { kind in
+                    row(kind.czechTitle, detail: detail(for: kind),
+                        ok: model.permissions.isGranted(kind),
+                        request: { model.requestPermission(kind) },
+                        pane: PermissionActions.pane(for: kind))
                 }
                 row("Bluetooth", detail: "Přímé spojení obou Maců. Systém se zeptá při prvním použití.",
                     ok: model.bluetooth == .ready, request: nil, pane: .bluetooth)
+            }
+            Section("macOS 27.3 a novější") {
+                Text(model.role == .controller ? controllerNote : receiverNote)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Button("Znovu zkontrolovat") { model.refreshPermissions() }
@@ -157,7 +154,26 @@ struct PermissionsTab: View {
         .formStyle(.grouped)
     }
 
-    private func row(_ title: String, detail: String, ok: Bool, request: (() -> Void)?, pane: PermissionStatus.Pane) -> some View {
+    private func detail(for kind: PermissionKind) -> String {
+        switch kind {
+        case .accessibility:
+            return "Aktivní event tap – zachycení a potlačení lokálního vstupu. Musí platit pro všechny aplikace."
+        case .inputMonitoring:
+            return "Čtení událostí klávesnice a myši."
+        case .postEvents:
+            return "Přehrávání kláves a myši z ovladače (CGEvent). Jiná oprávnění přijímač nepotřebuje."
+        }
+    }
+
+    private var receiverNote: String {
+        "Od macOS 27.3 Apple rozdělil dřívější oprávnění na „Zpřístupnění“ a „System & App Protection Override“ (přepsání ochrany systému a aplikací). „Požádat“ vyvolá jen systémový dotaz na odesílání událostí; kam ho macOS zařadí, určuje systém. Nabídne‑li systém výběr konkrétních aplikací, nemusí takové omezené povolení stačit pro globální přehrávání vstupu – MacBridge pak zůstane neaktivní a ukáže chybějící oprávnění. Volbu „Ptát se vždy“ nedoporučujeme, dotaz by přerušoval ovládání. Udělujte jen to, co odpovídá vašemu záměru; MacBridge nic neobchází."
+    }
+
+    private var controllerNote: String {
+        "Od macOS 27.3 může být Zpřístupnění povoleno jen pro vybrané aplikace. Ovladač proto kontroluje přístup ke všem aplikacím; omezené povolení se zobrazí jako chybějící. Podle verze systému se tato volba může nacházet pod „System & App Protection Override“. MacBridge nic neobchází a nezaručuje, že omezené povolení bude stačit."
+    }
+
+    private func row(_ title: String, detail: String, ok: Bool, request: (() -> Void)?, pane: PermissionActions.Pane) -> some View {
         HStack(alignment: .top) {
             Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle")
                 .foregroundStyle(ok ? .green : .orange)
@@ -167,7 +183,7 @@ struct PermissionsTab: View {
             }
             Spacer()
             if !ok, let request { Button("Požádat") { request() } }
-            Button("Otevřít Nastavení") { PermissionStatus.open(pane) }
+            Button("Otevřít Nastavení") { PermissionActions.open(pane) }
         }
     }
 }

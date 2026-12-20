@@ -173,8 +173,8 @@ Soukromý klíč uchovávejte mimo repozitář. Vlastní certifikát nenahrazuje
 
 ### Oprávnění macOS po aktualizaci – riziko
 
-Aplikace není podepsaná certifikátem Developer ID ani notarizovaná. macOS váže Zpřístupnění
-(a na ovladači Sledování vstupu) na podpis aplikace. Po aktualizaci proto může být nutné
+Aplikace není podepsaná certifikátem Developer ID ani notarizovaná. macOS váže oprávnění
+(na ovladači Zpřístupnění a Sledování vstupu, na přijímači odesílání událostí) na podpis aplikace. Po aktualizaci proto může být nutné
 v Nastavení systému → Soukromí a zabezpečení MacBridge **odebrat (–) a znovu přidat**; do té doby
 ovladač nesdílí vstup a přijímač vstup nepřehrává. Proto je automatická instalace ve výchozím
 stavu vypnutá – aktualizujte, až budete mít přístup k myši/klávesnici obou Maců. Stabilní
@@ -214,9 +214,32 @@ Před zveřejněním spusťte `python3 scripts/check-release.py dist/release/*.z
    - Mac mini (Golden Gate): **Přijímač**
 4. Bluetooth: při prvním spuštění se macOS zeptá na přístup k Bluetooth – povolte.
 5. Oprávnění (Nastavení… → **Oprávnění**, tlačítka „Požádat“ / „Otevřít Nastavení“):
-   - **Ovladač:** *Zpřístupnění* + *Sledování vstupu* (Soukromí a zabezpečení).
-   - **Přijímač:** *Zpřístupnění*.
+   - **Ovladač:** *Zpřístupnění* (pro všechny aplikace) + *Sledování vstupu* (Soukromí a zabezpečení).
+   - **Přijímač:** jen *odesílání událostí* (ovládání tohoto Macu) a Bluetooth. Přijímač se na
+     Zpřístupnění ani Sledování vstupu neptá, ani je nekontroluje – v Nastavení → Oprávnění má
+     jediný řádek. „Požádat“ zavolá pouze systémový dotaz `CGRequestPostEventAccess`,
+     „Otevřít Nastavení“ otevře Soukromí a zabezpečení.
+   - Plný přístup k disku (Full Disk Access) MacBridge nepotřebuje.
    - Po udělení případně MacBridge ukončete a spusťte znovu.
+   - Když oprávnění později odeberete, MacBridge do ~2 s vypne přijímání (přijímač) nebo sdílení
+     (ovladač) a uvolní vstup; znovu ho zapnete ručně.
+
+#### macOS 27.3 a novější
+
+Apple v macOS 27.3 rozdělil dřívější oprávnění na **Zpřístupnění** a **System & App Protection
+Override** (viz [support.apple.com/149699](https://support.apple.com/en-us/149699) a
+[oznámení pro vývojáře](https://developer.apple.com/news/?id=oqng0zjk)). U některých aplikací
+systém nabízí povolit ovládání jen **vybraných aplikací** a volbu „Ptát se vždy / Kdykoliv“.
+
+- Kam macOS zařadí dotaz přijímače na odesílání událostí, určuje systém; Apple to pro
+  syntetické události nedokumentuje. MacBridge proto vede jen do Soukromí a zabezpečení.
+- Omezené povolení pro vybrané aplikace **nemusí** stačit pro globální přehrávání kláves a myši
+  (CGEvent). MacBridge to nezaručuje: rozhoduje výsledek systémové kontroly
+  `CGPreflightPostEventAccess` – dokud je záporný, přijímání nejde zapnout.
+- Volbu „Ptát se vždy“ nedoporučujeme – dotaz by přerušoval ovládání.
+- Ovladač od 27.3 ověřuje Zpřístupnění **pro všechny aplikace** (`AXIsProcessTrusted` by vrátil
+  „ano“ i při povolení jen pro jednu aplikaci). Omezené povolení se ukáže jako chybějící.
+- Udělujte jen to, co odpovídá vašemu záměru. MacBridge žádné ochrany neobchází a oprávnění sám nemění.
 
 ### Spárování
 
@@ -328,7 +351,12 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 
 ## Testy
 
-`swift test` (swift-testing, 71 testů v 15 sadách):
+`swift test` (swift-testing, 82 testů v 16 sadách):
+
+- oprávnění podle role: přijímač se ptá jen na odesílání událostí (nahrávací náhrada ověřuje,
+  že nevolá AX ani Sledování vstupu), Zpřístupnění samo přijímač „nepřipraví“, žádosti jen pro
+  oprávnění role, přepnutí role, výchozí stav „nepovoleno“, vypnutí přijímání/sdílení po odebrání,
+  české zprávy přijímače bez zmínky o Zpřístupnění,
 
 - aktualizace: parsování a porovnání verzí, vyhodnocení odpovědí GitHub API z fixtur (novější,
   stejná, starší, předběžná, koncept, přípona, pokus o cestu v tagu, bez `v`, chybějící pole,

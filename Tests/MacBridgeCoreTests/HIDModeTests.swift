@@ -38,19 +38,60 @@ struct HIDReportTests {
     @Test func motionIsSplitAndFractionsKept() {
         var b = HIDReportBuilder()
         #expect(b.reports(for: .move(dx: 300, dy: -1)) == [
-            .mouse(Data([0, 127, 0xFF, 0])), .mouse(Data([0, 127, 0, 0])), .mouse(Data([0, 46, 0, 0]))])
+            .mouse(Data([0, 127, 0xFF, 0, 0])), .mouse(Data([0, 127, 0, 0, 0])), .mouse(Data([0, 46, 0, 0, 0]))])
         #expect(b.reports(for: .move(dx: 0.6, dy: 0)).isEmpty)
-        #expect(b.reports(for: .move(dx: 0.6, dy: 0)) == [.mouse(Data([0, 1, 0, 0]))])
+        #expect(b.reports(for: .move(dx: 0.6, dy: 0)) == [.mouse(Data([0, 1, 0, 0, 0]))])
     }
 
     @Test func dragKeepsButtonAndReleaseClearsEverything() {
         var b = HIDReportBuilder()
-        #expect(b.reports(for: .button(0, down: true)) == [.mouse(Data([1, 0, 0, 0]))])
-        #expect(b.reports(for: .move(dx: 5, dy: 0)) == [.mouse(Data([1, 5, 0, 0]))])
-        #expect(b.reports(for: .button(4, down: true)).isEmpty)
+        #expect(b.reports(for: .button(0, down: true)) == [.mouse(Data([1, 0, 0, 0, 0]))])
+        #expect(b.reports(for: .move(dx: 5, dy: 0)) == [.mouse(Data([1, 5, 0, 0, 0]))])
+        #expect(b.reports(for: .button(5, down: true)).isEmpty) // šesté tlačítko report nemá
         _ = b.reports(for: .key(keyCode: 0, down: true))
-        #expect(b.reports(for: .releaseAll) == [.keyboard(Data(count: 8)), .mouse(Data(count: 4))])
+        #expect(b.reports(for: .releaseAll) == [.keyboard(Data(count: 8)), .mouse(Data(count: 5))])
         #expect(b.isIdle)
+    }
+
+    /// Boční tlačítka MX Master 3 (v CGEvent čísla 3 a 4).
+    @Test func sideButtonsAreReported() {
+        var b = HIDReportBuilder()
+        #expect(b.reports(for: .button(3, down: true)) == [.mouse(Data([0x08, 0, 0, 0, 0]))])
+        #expect(b.reports(for: .button(4, down: true)) == [.mouse(Data([0x18, 0, 0, 0, 0]))])
+        #expect(b.reports(for: .button(3, down: false)) == [.mouse(Data([0x10, 0, 0, 0, 0]))])
+        #expect(!b.isIdle)
+    }
+
+    @Test func horizontalScrollUsesItsOwnAxis() {
+        var b = HIDReportBuilder()
+        #expect(b.reports(for: .scroll(lines: 0, pan: 2)) == [.mouse(Data([0, 0, 0, 0, 2]))])
+        #expect(b.reports(for: .scroll(lines: 1, pan: -130)) == [.mouse(Data([0, 0, 0, 1, 0x81])), .mouse(Data([0, 0, 0, 0, 0xFD]))])
+        #expect(b.reports(for: .scroll(lines: 0, pan: 0.5)).isEmpty)
+        #expect(b.reports(for: .scroll(lines: 0, pan: 0.5)) == [.mouse(Data([0, 0, 0, 0, 1]))])
+    }
+
+    /// Projde report mapu a ověří, že reporty mají přesně popsanou délku.
+    @Test func reportLengthsMatchDescriptor() {
+        let map = [UInt8](HIDDescriptor.reportMap)
+        var i = 0, size = 0, count = 0, id = 0, depth = 0, bits: [Int: Int] = [:], usages: Set<Int> = []
+        while i < map.count {
+            let prefix = map[i], length = [0, 1, 2, 4][Int(prefix & 3)]
+            let value = (0..<length).reduce(0) { $0 | Int(map[i + 1 + $1]) << (8 * $1) }
+            switch prefix & 0xFC {
+            case 0x74: size = value
+            case 0x94: count = value
+            case 0x84: id = value
+            case 0x08: usages.insert(value)
+            case 0x80: bits[id, default: 0] += size * count
+            case 0xA0: depth += 1
+            case 0xC0: depth -= 1
+            default: break
+            }
+            i += 1 + length
+        }
+        #expect(i == map.count && depth == 0)
+        #expect(bits == [1: HIDDescriptor.keyboardReportLength * 8, 2: HIDDescriptor.mouseReportLength * 8])
+        #expect(usages.contains(0x0238))
     }
 
     @Test func keymapHasNoDuplicates() {
@@ -104,6 +145,15 @@ struct HIDCaptureTests {
         #expect(m.key(0, down: true, flags: 0, autorepeat: false).effects == [.hid(.key(keyCode: 0, down: true))])
         #expect(m.key(0, down: true, flags: 0, autorepeat: true).effects.isEmpty)
         #expect(m.remoteInput(.flagsChanged(keyCode: 56, flags: ModifierBits.shift)) == [.hid(.modifiers(keyCode: 56, flags: ModifierBits.shift))])
+    }
+
+    @Test func bothScrollAxesReachHID() {
+        var m = remote()
+        // V CGEvent je druhá osa kladná doleva, v HID doprava.
+        #expect(m.remoteInput(.scroll(lineDelta1: 1, lineDelta2: 2, pointDelta1: 10, pointDelta2: 20, continuous: false, phase: 0, momentumPhase: 0))
+            == [.hid(.scroll(lines: 1, pan: -2))])
+        #expect(m.remoteInput(.scroll(lineDelta1: 0, lineDelta2: 0, pointDelta1: 10, pointDelta2: -20, continuous: true, phase: 0, momentumPhase: 0))
+            == [.hid(.scroll(lines: 1, pan: 2))])
     }
 
     @Test func modeChangeReturnsInputFirst() {

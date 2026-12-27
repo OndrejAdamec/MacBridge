@@ -41,6 +41,7 @@ final class AppModel: ObservableObject {
     @Published var localBounds = Displays.unionBounds()
     @Published var identityError: String?
 
+    private let hud = SwitchHUD()
     private let store = SettingsStore()
     private let identity: DeviceIdentity?
     private let name = ComputerName.current
@@ -50,6 +51,14 @@ final class AppModel: ObservableObject {
     private var permissionTimer: Timer?
     /// Brání App Nap zpomalit heartbeat a uvolňování kláves; uspání Macu nebrání.
     private var activityToken: NSObjectProtocol?
+
+    /// Stav pro ikonu v menu baru.
+    var indicator: ControlIndicator {
+        let controller = settings.role == .controller
+        return ControlIndicator(enabled: controller ? sharingEnabled : acceptingInput,
+                                peerReady: sessionReady && (!controller || receiverAccepting && (hidState == .off || hidState == .ready)),
+                                remoteActive: isRemoteActive, side: settings.placement.side)
+    }
 
     var role: DeviceRole { settings.role }
     var fingerprint: String { identity?.fingerprint ?? "—" }
@@ -118,6 +127,7 @@ final class AppModel: ObservableObject {
         acceptingInput = false
         receiverAccepting = false
         isRemoteActive = false
+        hud.hide()
         hidState = .off
         sessionReady = false
         linkConnected = false
@@ -158,6 +168,22 @@ final class AppModel: ObservableObject {
         settings.hidPointerSpeed = speed
         store.save(settings)
         controller?.updateHIDPointerSpeed(settings.hidPointerSpeed)
+    }
+
+    func setSwitchShortcut(_ shortcut: SwitchShortcut?) {
+        settings.switchShortcut = shortcut
+        store.save(settings)
+        controller?.updateSwitchShortcut(shortcut)
+    }
+
+    func setShowsSwitchHUD(_ on: Bool) {
+        settings.showsSwitchHUD = on
+        store.save(settings)
+        if !on { hud.hide() }
+    }
+
+    private func showHUD(_ text: String, symbol: String) {
+        if settings.showsSwitchHUD { hud.show(text, symbol: symbol) }
     }
 
     func retryHID() { controller?.retryHID() }
@@ -292,7 +318,14 @@ final class AppModel: ObservableObject {
             settings.lastRemoteSize = CodableSize(width: rect.width, height: rect.height)
             store.save(settings)
         case .receiverAccepting(let a): receiverAccepting = a
-        case .remoteActive(let r): isRemoteActive = r
+        case .remoteActive(let r):
+            // Opožděná událost po vypnutí sdílení nesmí ukázat, že se ovládá přijímač.
+            guard r != isRemoteActive, !r || sharingEnabled else { break }
+            isRemoteActive = r
+            showHUD(r ? "Ovládáte: \(remoteName ?? "přijímač")" : "Ovládáte tento Mac",
+                    symbol: r ? indicator.symbolName : "desktopcomputer")
+        case .switchRefused:
+            showHUD("Na přijímač teď nelze přejít", symbol: ControlIndicator.waiting.symbolName)
         case .hid(let s): hidState = s
         case let .peerUsesHID(on, key):
             guard settings.isTrusted(key) else { break }

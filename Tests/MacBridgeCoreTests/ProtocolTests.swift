@@ -76,6 +76,24 @@ struct SecurityTests {
         #expect(b.peerName == "Mac Pro")
     }
 
+    @Test func onlyExactConfirmationOfOtherSideIsAccepted() throws {
+        let i = PairingInitiator(identity: DeviceIdentity(), name: "A")
+        let r = PairingResponder(identity: DeviceIdentity(), name: "B")
+        #expect(!i.verifyPeerConfirmation(Data(count: 32)) && !r.verifyPeerConfirmation(Data(count: 32))) // před párováním
+        guard case .pairCommit(let commit) = i.start(),
+              case .pairResponse(let resp) = try r.handle(commit: commit),
+              case .pairReveal(let reveal) = try i.handle(response: resp) else { Issue.record("flow"); return }
+        try r.handle(reveal: reveal)
+        guard case .pairConfirm(let fromI)? = i.confirmationMessage(),
+              case .pairConfirm(let fromR)? = r.confirmationMessage() else { Issue.record("confirm"); return }
+        #expect(i.verifyPeerConfirmation(fromR) && r.verifyPeerConfirmation(fromI))
+        // Vlastní potvrzení odražené zpět, zkrácené, prodloužené, prázdné ani změněné neprojde.
+        #expect(!i.verifyPeerConfirmation(fromI) && !r.verifyPeerConfirmation(fromR))
+        var changed = fromR
+        changed[changed.index(before: changed.endIndex)] ^= 1
+        for bad in [changed, Data(fromR.prefix(31)), fromR + Data([0]), Data()] { #expect(!i.verifyPeerConfirmation(bad)) }
+    }
+
     @Test func revealMustMatchCommitment() throws {
         let initiator = PairingInitiator(identity: DeviceIdentity(), name: "A")
         let attacker = PairingInitiator(identity: DeviceIdentity(), name: "M")

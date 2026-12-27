@@ -1,11 +1,13 @@
 import AppKit
+import MacBridgeCore
 
 /// Ikona v menu baru: SF Symbol stavu + volitelná tečka v pravém horním rohu (dostupná aktualizace).
 /// Template obrázek – barvu přizpůsobí systém (světlý/tmavý menu bar).
 enum MenuBarIcon {
     private static var cache: [String: NSImage] = [:]
 
-    static func image(symbol: String, badge: Bool) -> NSImage {
+    static func image(_ indicator: ControlIndicator, badge: Bool) -> NSImage {
+        let symbol = indicator.symbolName
         let key = "\(symbol)|\(badge)"
         if let cached = cache[key] { return cached }
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
@@ -22,7 +24,7 @@ enum MenuBarIcon {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = badge ? "MacBridge – dostupná aktualizace" : "MacBridge"
+        image.accessibilityDescription = indicator.czechDescription + (badge ? ", dostupná aktualizace" : "")
         cache[key] = image
         return image
     }

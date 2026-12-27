@@ -107,11 +107,20 @@ enum Transcript {
                                        sharedInfo: Data("MacBridge-confirm".utf8), outputByteCount: 32)
     }
 
-    static func confirmTag(key: SymmetricKey, transcript: Data, initiator: Bool) -> Data {
+    private static func confirmInput(transcript: Data, initiator: Bool) -> Data {
         var w = ByteWriter()
         w.string(initiator ? "MacBridge-confirm-initiator" : "MacBridge-confirm-responder")
         w.raw(transcript)
-        return Data(HMAC<SHA256>.authenticationCode(for: w.data, using: key))
+        return w.data
+    }
+
+    static func confirmTag(key: SymmetricKey, transcript: Data, initiator: Bool) -> Data {
+        Data(HMAC<SHA256>.authenticationCode(for: confirmInput(transcript: transcript, initiator: initiator), using: key))
+    }
+
+    /// Porovnání v konstantním čase (CryptoKit) – doba neprozradí, kolik bytů souhlasí.
+    static func isValidConfirmTag(_ tag: Data, key: SymmetricKey, transcript: Data, initiator: Bool) -> Bool {
+        HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: confirmInput(transcript: transcript, initiator: initiator), using: key)
     }
 
     static func shortAuthString(shared: SharedSecret, transcript: Data) -> String {
@@ -178,7 +187,7 @@ public final class PairingInitiator {
 
     public func verifyPeerConfirmation(_ tag: Data) -> Bool {
         guard let confirm else { return false }
-        return tag == Transcript.confirmTag(key: confirm.key, transcript: confirm.transcript, initiator: false)
+        return Transcript.isValidConfirmTag(tag, key: confirm.key, transcript: confirm.transcript, initiator: false)
     }
 }
 
@@ -224,7 +233,7 @@ public final class PairingResponder {
 
     public func verifyPeerConfirmation(_ tag: Data) -> Bool {
         guard let confirm else { return false }
-        return tag == Transcript.confirmTag(key: confirm.key, transcript: confirm.transcript, initiator: true)
+        return Transcript.isValidConfirmTag(tag, key: confirm.key, transcript: confirm.transcript, initiator: true)
     }
 }
 

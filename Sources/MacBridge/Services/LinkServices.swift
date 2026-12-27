@@ -24,6 +24,8 @@ enum LinkEvent {
     case hidBound(HIDBinding)
     case captureFailed
     case emergencyStop
+    /// Ovladač: zkratka pro přepnutí teď nemůže přejít na přijímač.
+    case switchRefused
     case message(String)
 }
 
@@ -83,6 +85,8 @@ final class ControllerService {
     /// Přijímač v této relaci ohlásil režim HID.
     private var sessionUsesHID = false
     private var hidAccepting = false
+    /// Bluetooth klávesnice nestíhala; na přijímač se nesmí, dokud se fronta nevyprázdní.
+    private var hidCongested = false
     private var bindings: [HIDBinding]
     /// Ověřený přijímač – jen on smí dostávat vstup.
     private var boundHost: UUID?
@@ -90,6 +94,7 @@ final class ControllerService {
     private var rejectedHosts: [UUID: (until: TimeInterval, delay: TimeInterval)] = [:]
     private var pendingMotion: (dx: Double, dy: Double) = (0, 0)
     private var pointerSpeed: Double
+    private var switchShortcut: SwitchShortcut?
     private var hidState = HIDLinkState.off
     private let startWithHID: Bool
     private var rng = SystemRandomNumberGenerator()
@@ -103,6 +108,7 @@ final class ControllerService {
         placement = settings.placement
         bindings = settings.hidBindings
         pointerSpeed = settings.hidPointerSpeed
+        switchShortcut = settings.switchShortcut
         startWithHID = settings.usesHID
         self.localBounds = localBounds
         let emitMain: (LinkEvent) -> Void = { e in DispatchQueue.main.async { emit(e) } }
@@ -207,6 +213,13 @@ final class ControllerService {
 
     func updateHIDPointerSpeed(_ speed: Double) { queue.async { self.pointerSpeed = speed } }
 
+    func updateSwitchShortcut(_ s: SwitchShortcut?) {
+        queue.async {
+            self.switchShortcut = s
+            self.capture?.setSwitchShortcut(s)
+        }
+    }
+
     /// Znovu zveřejnit klávesnici a navázat spojení, když ji přijímač nenašel.
     func retryHID() {
         queue.async {
@@ -264,7 +277,9 @@ final class ControllerService {
                     emergency: { [weak self] in
                         self?.queue.async { self?.applySharing(false) }
                         self?.emit(.emergencyStop)
-                    }))
+                    },
+                    switchRefused: { [weak self] in self?.emit(.switchRefused) }))
+                c.setSwitchShortcut(switchShortcut)
                 guard c.start() else {
                     sharing = false
                     emit(.captureFailed)
@@ -284,7 +299,7 @@ final class ControllerService {
         guard let capture else { return }
         capture.update(local: localBounds, remote: remoteRect ?? .zero, placement: placement)
         capture.setUsesHID(sessionUsesHID)
-        let ready = sessionUsesHID ? hidAccepting && boundHost != nil : receiverAccepting
+        let ready = sessionUsesHID ? hidAccepting && boundHost != nil && !hidCongested : receiverAccepting
         capture.setCanEnter(sharing && engine.hasSession && ready && remoteRect != nil)
     }
 
@@ -294,6 +309,7 @@ final class ControllerService {
         guard hid == nil else { return }
         let h = HIDPeripheral(queue: queue)
         h.onError = { [weak self] in self?.emit(.message($0)) }
+        h.onOverflow = { [weak self] in self?.hidOverflow() }
         if reconnect {
             h.onPublished = { [weak self, weak h] in
                 h?.onPublished = nil
@@ -316,6 +332,7 @@ final class ControllerService {
         boundHost = nil
         proof = nil
         rejectedHosts = [:]
+        hidCongested = false
         setHIDState(.off)
         updateCaptureGeometry()
     }
@@ -335,6 +352,14 @@ final class ControllerService {
         emit(.hid(s))
     }
 
+    /// Přeplněná nebo zaseknutá fronta: nejdřív lokální vstup, pak místo zahozeného vstupu poslat jen uvolnění.
+    private func hidOverflow() {
+        capture?.forceLocal(reason: "Bluetooth klávesnice nestíhá – návrat na tento Mac.")
+        hidCongested = true
+        releaseHID()
+        updateCaptureGeometry()
+    }
+
     /// Uvolnit na přijímači vše držené a zahodit nedoručený vstup.
     private func releaseHID() {
         moveLock.withLock { pendingMotion = (0, 0) }
@@ -348,6 +373,7 @@ final class ControllerService {
         if input == .releaseAll { releaseHID(); return }
         guard let hid, let host = boundHost, capture?.isRemote == true else { return }
         flushHIDMotion(force: true)
+        guard capture?.isRemote == true else { return } // fronta se mohla právě přeplnit
         switch input {
         case .modifiers(HIDKeymap.capsLockKeyCode, _):
             // Caps Lock je přepínač: krátký stisk (macOS ignoruje příliš krátký).
@@ -356,10 +382,10 @@ final class ControllerService {
                 guard let self, let host = self.boundHost else { return }
                 self.hid?.send(self.hidBuilder.set(HIDKeymap.capsLockUsage, down: false), to: host, now: now())
             }
-        case .scroll(let lines):
+        case let .scroll(lines, pan):
             // Zachycený posun už obsahuje „přirozený směr“ tohoto Macu; přijímač použije vlastní nastavení.
             let natural = UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
-            hid.send(hidBuilder.reports(for: .scroll(lines: natural ? -lines : lines)), to: host, now: now())
+            hid.send(hidBuilder.reports(for: .scroll(lines: natural ? -lines : lines, pan: natural ? -pan : pan)), to: host, now: now())
         default:
             hid.send(hidBuilder.reports(for: input), to: host, now: now())
         }
@@ -376,9 +402,10 @@ final class ControllerService {
     private func updateHID() {
         guard let hid else { return }
         let t = now()
-        if hid.isStalled(now: t) {
-            capture?.forceLocal(reason: "Bluetooth klávesnice nestíhá – návrat na tento Mac.")
-            releaseHID()
+        hid.checkStall(now: t)
+        if hidCongested, hid.backlog == 0 {
+            hidCongested = false
+            updateCaptureGeometry()
         }
         let hosts = hid.readyHosts
         if let b = boundHost, !hosts.contains(b) {
@@ -789,8 +816,7 @@ final class ReceiverService {
             case .watchCursor(let on):
                 watchCursor(on)
             case let .placeCursor(x, y):
-                CGWarpMouseCursorPosition(CGPoint(x: CGFloat(x), y: CGFloat(y)))
-                CGAssociateMouseAndMouseCursorPosition(1) // jinak by systém myš na čtvrt sekundy ignoroval
+                CursorSafety.place(CGPoint(x: CGFloat(x), y: CGFloat(y)))
                 watchCursor(true)
             case .remoteDisplay, .receiverAccepting, .failback, .receiverHID, .remoteCursor:
                 break

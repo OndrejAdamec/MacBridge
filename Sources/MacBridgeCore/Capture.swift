@@ -21,6 +21,8 @@ public struct CaptureStateMachine {
         /// Vstup pro virtuální Bluetooth klávesnici a myš.
         case hid(HIDInput)
         case modeChanged(remote: Bool, reason: String?)
+        /// Zkratka pro přepnutí teď nemůže na přijímač přejít.
+        case switchRefused
     }
 
     public private(set) var router: EdgeRouter
@@ -37,6 +39,12 @@ public struct CaptureStateMachine {
     /// Režim Bluetooth klávesnice a myši: posílá se relativní pohyb a návrat řídí hlášená poloha kurzoru.
     public private(set) var usesHID = false
     private var edge = ReportedEdge()
+    /// Zkratka pro přepnutí; nil = vypnutá.
+    public private(set) var switchShortcut: SwitchShortcut?
+    /// Klávesa zkratky, kterou uživatel ještě drží – její opakování ani uvolnění nepatří žádnému Macu.
+    private var shortcutKeyDown: UInt16?
+    /// Zkratka byla stisknuta, na přijímač se přejde po puštění všech jejích kláves.
+    private var pendingEnter = false
 
     public init(local: CGRect, remote: CGRect, placement: Placement) {
         router = EdgeRouter(local: local, remote: remote, placement: placement)
@@ -71,16 +79,66 @@ public struct CaptureStateMachine {
                                          flags: UInt64) -> (passThrough: Bool, effects: [Effect]) {
         guard !isRemote else { return (false, remoteMouseMoved(dx: Int64(delta.dx), dy: Int64(delta.dy))) }
         guard canEnter, !buttonsDown, flags & ModifierBits.held == 0 else { return (true, []) }
-        guard case let .enterRemote(rp, park) = router.localMouseMoved(to: point, delta: delta) else { return (true, []) }
+        let effects = beginRemote(router.localMouseMoved(to: point, delta: delta))
+        return (effects.isEmpty, effects)
+    }
+
+    /// Společný začátek ovládání přijímače pro hranu i zkratku.
+    private mutating func beginRemote(_ action: EdgeRouter.Action) -> [Effect] {
+        guard case let .enterRemote(rp, park) = action else { return [] }
         isRemote = true
+        pendingEnter = false
         remoteButtons = []
         remoteFlags = 0
         remoteKeys = []
         keysHeldOnReturn = []
         edge = ReportedEdge()
-        return (false, [.detachCursor(park: park),
-                        .send(.enter(x: Float(rp.x), y: Float(rp.y))),
-                        .modeChanged(remote: true, reason: nil)])
+        return [.detachCursor(park: park),
+                .send(.enter(x: Float(rp.x), y: Float(rp.y))),
+                .modeChanged(remote: true, reason: nil)]
+    }
+
+    public mutating func setSwitchShortcut(_ shortcut: SwitchShortcut?) {
+        guard shortcut != switchShortcut else { return }
+        switchShortcut = shortcut
+        pendingEnter = false
+    }
+
+    /// Klávesa z pohledu zkratky pro přepnutí. Vrací nil, pokud ke zkratce nepatří (pak ji zpracuje `key`).
+    /// Nouzový únik se vyhodnocuje ještě předtím.
+    ///
+    /// Návrat na ovladač je okamžitý. Přechod na přijímač počká, až uživatel zkratku pustí – jinak by
+    /// ⌃⌥⌘ zůstaly na ovladači zdánlivě stisknuté a na přijímač by přišlo jen jejich uvolnění.
+    public mutating func shortcutKey(_ keyCode: UInt16, down: Bool, flags: UInt64, autorepeat: Bool,
+                                     cursor: CGPoint, buttonsDown: Bool) -> [Effect]? {
+        if keyCode == shortcutKeyDown {
+            if !down {
+                shortcutKeyDown = nil
+                return finishPendingEnter(flags: flags, cursor: cursor, buttonsDown: buttonsDown)
+            }
+            if autorepeat { return [] }
+            shortcutKeyDown = nil // uvolnění se ztratilo, jde o nový stisk
+        }
+        guard down else { return nil }
+        pendingEnter = false // jiná klávesa čekající přechod ruší
+        guard !autorepeat, let shortcut = switchShortcut, shortcut.matches(keyCode: keyCode, flags: flags) else { return nil }
+        shortcutKeyDown = keyCode
+        if isRemote { return exitToLocal(reason: nil, warpTo: nil) }
+        guard canEnter else { return [.switchRefused] }
+        pendingEnter = true
+        return []
+    }
+
+    /// Změna modifikátorů v lokálním režimu. Událost samotná se vždy doručí lokálně.
+    public mutating func localModifiersChanged(flags: UInt64, cursor: CGPoint, buttonsDown: Bool) -> [Effect] {
+        isRemote ? [] : finishPendingEnter(flags: flags, cursor: cursor, buttonsDown: buttonsDown)
+    }
+
+    private mutating func finishPendingEnter(flags: UInt64, cursor: CGPoint, buttonsDown: Bool) -> [Effect] {
+        guard pendingEnter, shortcutKeyDown == nil, flags & ModifierBits.held == 0 else { return [] }
+        pendingEnter = false
+        guard canEnter, !buttonsDown else { return [.switchRefused] }
+        return beginRemote(router.enterAtCenter(parkLocal: cursor))
     }
 
     /// Pohyb myši v režimu přijímače. Návrat hranou je blokován, dokud je na přijímači
@@ -145,14 +203,17 @@ public struct CaptureStateMachine {
         // Opakování držené klávesy si dělá přijímač sám.
         case let .key(keyCode, down, _, autorepeat): return down && autorepeat ? [] : [.hid(.key(keyCode: keyCode, down: down))]
         case let .flagsChanged(keyCode, flags): return [.hid(.modifiers(keyCode: keyCode, flags: flags))]
-        case let .scroll(line, _, point, _, continuous, _, _):
-            return [.hid(.scroll(lines: continuous ? Double(point) / 10 : Double(line)))]
+        case let .scroll(line, lineX, point, pointX, continuous, _, _):
+            // Druhá osa má v CGEvent kladný směr doleva, HID (AC Pan) doprava.
+            return [.hid(.scroll(lines: continuous ? Double(point) / 10 : Double(line),
+                                 pan: -(continuous ? Double(pointX) / 10 : Double(lineX))))]
         default: return []
         }
     }
 
     /// Jediná cesta zpět na lokální vstup. Idempotentní: v lokálním režimu nevrací nic.
     public mutating func exitToLocal(reason: String?, warpTo: CGPoint?) -> [Effect] {
+        pendingEnter = false
         guard isRemote else { return [] }
         isRemote = false
         router.forceLocal()

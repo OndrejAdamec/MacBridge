@@ -133,6 +133,12 @@ public struct EdgeRouter: Sendable {
         }
     }
 
+    /// Přechod bez hrany (klávesová zkratka): kurzor začne uprostřed přijímače, místní zůstane, kde je.
+    public mutating func enterAtCenter(parkLocal: CGPoint) -> Action {
+        guard case .local = mode, !local.isEmpty, !remote.isEmpty else { return .none }
+        return enter(CGPoint(x: remote.midX, y: remote.midY), park: parkLocal)
+    }
+
     private mutating func enter(_ rp: CGPoint, park: CGPoint) -> Action {
         let clampedRemote = clampToRemote(rp)
         mode = .remote(clampedRemote)

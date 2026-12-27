@@ -39,6 +39,16 @@ struct GeneralTab: View {
                     Text("Rychlost ukazatele na přijímači")
                 } minimumValueLabel: { Text("Pomaleji") } maximumValueLabel: { Text("Rychleji") }
             }
+            if model.role == .controller {
+                Picker("Zkratka pro přepnutí mezi Macy", selection: Binding(get: { model.settings.switchShortcut }, set: { model.setSwitchShortcut($0) })) {
+                    Text("Vypnuto").tag(SwitchShortcut?.none)
+                    ForEach(SwitchShortcut.allCases, id: \.self) { Text($0.displayString).tag(SwitchShortcut?.some($0)) }
+                }
+                Text("Funguje, když je zapnuté sdílení. Na přijímač se přejde po puštění kláves, zpět hned. Nouzový návrat \(EmergencyEscape.displayString) platí vždy.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Po přepnutí krátce ukázat, který Mac ovládáte", isOn: Binding(
+                    get: { model.settings.showsSwitchHUD }, set: { model.setShowsSwitchHUD($0) }))
+            }
             LabeledContent("Stav", value: model.connectionText)
             LabeledContent("Bluetooth", value: model.bluetooth.czech)
             LabeledContent("Otisk tohoto zařízení", value: model.fingerprint)

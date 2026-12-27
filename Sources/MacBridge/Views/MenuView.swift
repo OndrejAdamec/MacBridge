@@ -116,7 +116,7 @@ struct MenuView: View {
                     Text("Ověřuji přijímač – kurzor se na něm chvíli sám pohne. Nehýbejte jeho myší.")
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("Připraveno – přejeďte kurzorem přes hranu: \(sideName(model.placement.side)).")
+                    Text("Připraveno – přejeďte kurzorem přes hranu: \(sideName(model.placement.side))\(model.settings.switchShortcut.map { " nebo stiskněte \($0.displayString)" } ?? "").")
                 }
             }
             .font(.caption)

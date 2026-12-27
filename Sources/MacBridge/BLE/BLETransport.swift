@@ -163,13 +163,15 @@ final class ReceiverPeripheral: NSObject, CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        // Neaktivní nebo ignorovaný ovladač dostane odmítnutí; jeho data se nezpracují.
+        var allAccepted = true
         for request in requests {
             guard request.characteristic.uuid == BLEIDs.rx,
-                  request.central.identifier == activeCentral?.identifier,
-                  let value = request.value else { continue }
+                  WriteGate.accepts(sender: request.central.identifier, active: activeCentral?.identifier),
+                  let value = request.value else { allAccepted = false; continue }
             onPacket?(value)
         }
-        if let first = requests.first { peripheral.respond(to: first, withResult: .success) }
+        if let first = requests.first { peripheral.respond(to: first, withResult: allAccepted ? .success : .writeNotPermitted) }
     }
 
     func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {

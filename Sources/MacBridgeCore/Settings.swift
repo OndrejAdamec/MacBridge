@@ -41,6 +41,9 @@ public struct BridgeSettings: Codable, Equatable, Sendable {
     /// Ovladač: přijímače, které používají režim Bluetooth klávesnice a myši.
     private var hidPeerKeys: [Data]?
     private var hidBindingList: [HIDBinding]?
+    // Uloženo jako text, aby neznámá hodnota z jiné verze nezneplatnila celé nastavení.
+    private var switchShortcutID: String?
+    private var switchHUD: Bool?
 
     /// Přijímač: způsob přehrávání vstupu.
     public var inputMode: ReceiverInputMode {
@@ -52,6 +55,18 @@ public struct BridgeSettings: Codable, Equatable, Sendable {
     public var hidPointerSpeed: Double {
         get { min(max(pointerSpeed ?? 1, 0.2), 3) }
         set { pointerSpeed = newValue }
+    }
+
+    /// Ovladač: zkratka pro přepnutí mezi Macy (výchozí stav: vypnutá).
+    public var switchShortcut: SwitchShortcut? {
+        get { switchShortcutID.flatMap(SwitchShortcut.init(rawValue:)) }
+        set { switchShortcutID = newValue?.rawValue }
+    }
+
+    /// Ovladač: krátké oznámení na obrazovce po přepnutí.
+    public var showsSwitchHUD: Bool {
+        get { switchHUD ?? true }
+        set { switchHUD = newValue }
     }
 
     public var hidBindings: [HIDBinding] { hidBindingList ?? [] }

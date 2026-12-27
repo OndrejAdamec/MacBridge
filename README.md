@@ -8,6 +8,8 @@
 
 Vyžaduje macOS 14 nebo novější. Aplikace má vlastní podpis a není notarizovaná. Po aktualizaci může být potřeba znovu udělit oprávnění.
 
+**Novinky v 0.1.6** – Oprava: při ovládání přijímače se už nehýbe i kurzor na ovladači. Režim Bluetooth klávesnice a myši umí boční tlačítka a vodorovný posun (MX Master 3); **MacBridge HID** kvůli tomu na přijímači jednou odeberte a připojte znovu. Volitelná zkratka pro přepnutí mezi Macy, zřetelnější ikona a krátké oznámení po přepnutí.
+
 **Novinky v 0.1.5** – Nový režim **Bluetooth klávesnice a myš**: přijímač na macOS 27.3+ už nepotřebuje System & App Protection Override. Zapíná se na přijímači v Nastavení → Obecné. Aktualizujte oba Macy.
 
 **Novinky v 0.1.4** – Kurzor už po stisku šipek a F‑kláves neuvízne na přijímači. Mrtvé Bluetooth spojení se samo obnoví a navazování má časový limit. Klávesa držená při přechodu hranou se nezačne psát na druhém Macu. Neověřené zařízení neblokuje přijímač. Tlačítko „Požádat“ na macOS 27.3+ otevře správný panel a aplikace ukáže postup. Aktualizujte oba Macy.
@@ -49,6 +51,11 @@ Aplikace je **univerzální binárka** (x86_64 + arm64), takže stejný `MacBrid
   a modifikátory. **Přehrávání** na přijímači přes CGEvent.
 - **Přechod hranou obrazovky a návrat** – kurzor přejede přes zvolenou hranu na přijímač
   a stejnou hranou se vrací. Ovladač posílá absolutní pozici, takže ztráta jednoho pohybu nic nerozhodí.
+- **Zkratka pro přepnutí** (volitelná, výchozí stav vypnuto) – Nastavení → Obecné na ovladači, na výběr
+  ⌃⌥⌘ M / Mezerník / Enter. Na přijímač se přejde po puštění všech kláves zkratky, zpět okamžitě a s uvolněním
+  všeho drženého. Po přepnutí se na ovladači krátce ukáže, který Mac ovládáte (lze vypnout).
+- **Ikona v menu baru** – klávesnice = vypnuto, klávesnice s tečkami = čeká na druhý Mac, šipky v rámečku = připraveno,
+  plná šipka ke straně přijímače = právě ovládáte přijímač.
 - **Uspořádání za běhu** – vlevo / vpravo / nahoře / dole + posun podél hrany, graficky
   přetažením (s přichycením k hraně) nebo přepínačem a posuvníkem; ukládá se a platí okamžitě.
 - **Bezpečnost vstupu:**
@@ -68,6 +75,10 @@ Aplikace je **univerzální binárka** (x86_64 + arm64), takže stejný `MacBrid
   - **omezené BLE fronty** (ovladač 256, přijímač 128 paketů): při přeplnění nebo když
     nejstarší paket čeká > 1 s se nic tiše nezahazuje – spojení se uzavře (fail closed),
     ovladač se vrátí lokálně, přijímač uvolní držený vstup a zastaralé vstupy se nedoručí,
+  - **fronta Bluetooth klávesnice a myši** (128 reportů, nejvýš 1 s) navazující pohyby slučuje; při přeplnění nebo
+    zaseknutí se zahodí, vstup se vrátí na ovladač, na přijímač odejde jen uvolnění všeho drženého a znovu
+    na něj lze přejít až po vyprázdnění fronty,
+  - zápisy od jiného než aktivního ovladače přijímač odmítne,
   - nová relace (např. po restartu ovladače) nejdřív uvolní vše držené ze staré,
   - ukončení signálem (SIGTERM/SIGINT/SIGHUP) i běžné ukončení vždy znovu připojí kurzor k myši,
   - **žádné logování vstupu** – události se jen převedou na zprávu a odešlou; nic se neukládá.
@@ -118,7 +129,7 @@ Skript spustí testy, sestaví release pro **arm64 + x86_64**, ověří, že bin
 složí `dist/MacBridge.app`, vloží do ní `Sparkle.framework` (ověří, že je univerzální a má platný
 podpis), upraví rpath, zkontroluje připnutý veřejný klíč a kanál v Info.plist (jinak skončí chybou),
 podepíše aplikaci, ověří ji `codesign --verify --deep --strict` a vytvoří `dist/MacBridge.zip`
-pro přenos na druhý Mac. Výchozí verze je 0.1.5 (`VERSION=… scripts/build-app.sh` ji změní).
+pro přenos na druhý Mac. Výchozí verze je 0.1.6 (`VERSION=… scripts/build-app.sh` ji změní).
 
 Sparkle **2.10.1** je připnutý v `Package.swift` jako binární balíček SwiftPM (URL + kontrolní
 součet SHA‑256); při prvním sestavení se stáhne z GitHubu projektu Sparkle.
@@ -194,7 +205,7 @@ nalezená verze a volby (UserDefaults `MacBridge.updates.v1`).
 
 ### Vydání nové verze (správce)
 
-1. Zvyšte verzi: `VERSION=0.1.6 scripts/build-app.sh` (nebo upravte výchozí hodnotu ve skriptu).
+1. Zvyšte verzi: `VERSION=0.1.7 scripts/build-app.sh` (nebo upravte výchozí hodnotu ve skriptu).
 2. `scripts/sign-release.sh` – vytvoří `dist/release/MacBridge-vX.Y.Z.zip` a `dist/release/appcast.xml`,
    oba podepíše klíčem EdDSA z Klíčenky (účet `MacBridge-OndrejAdamec-updates`) a podpisy ověří.
    Nic nepublikuje. Pokud klíč v Klíčence není nebo neodpovídá připnutému klíči, skončí chybou.
@@ -260,8 +271,13 @@ nepotřebuje žádné oprávnění kromě Bluetooth. Ovladač dál potřebuje Zp
 
 MacBridge na přijímači hlásí polohu kurzoru (kvůli návratu přes okraj) a při přejezdu ho umístí ke správné hraně.
 
-Omezení: tři tlačítka myši, svislý posun, bez gest a bez vodorovného posunu; klávesa fn/🌐 a mediální klávesy se
-nepřenášejí. Rychlost ukazatele a rozložení kláves určuje přijímač (násobek rychlosti lze změnit na ovladači).
+Přenáší se pět tlačítek myši (vč. bočních zpět/vpřed u MX Master 3) a svislý i vodorovný posun.
+
+**Po aktualizaci z 0.1.5**: macOS si popis zařízení pamatuje. Na přijímači proto v Nastavení systému → Bluetooth
+u **MacBridge HID** zvolte „Zapomenout toto zařízení“ a připojte ho znovu, jinak boční tlačítka a vodorovný posun nemusí fungovat.
+
+Omezení: bez gest (vč. tlačítka gest MX Master), šesté a další tlačítko myši, klávesa fn/🌐 a mediální klávesy se
+nepřenášejí. Posun jde po celých krocích, není tak jemný jako na trackpadu. Rychlost ukazatele a rozložení kláves určuje přijímač (násobek rychlosti lze změnit na ovladači).
 
 ### Spárování
 
@@ -313,6 +329,10 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 - [ ] Posun hrany: přechod jen v části hrany, kde se obrazovky překrývají; mimo ni kurzor zůstane.
 - [ ] Levý/pravý klik, dvojklik, trojklik, tažení okna na přijímači.
 - [ ] MX Master 3: kolečko (ratchet i free‑spin), horizontální kolečko, boční tlačítka (zpět/vpřed v Safari).
+- [ ] Totéž v režimu Bluetooth klávesnice a myši (po novém připojení „MacBridge HID“): směr vodorovného posunu
+      souhlasí s ovladačem, i se zapnutým a vypnutým „přirozeným posouváním“ na každém z Maců.
+- [ ] Zkratka pro přepnutí: tam i zpět, po návratu nezůstane stisknuté ⌃⌥⌘ ani na jednom Macu.
+- [ ] Rychlé kroužení myší a hned kliknutí: klikne se tam, kde kurzor skutečně je, pohyb se nedobíhá.
 - [ ] Psaní česky (diakritika podle rozložení **přijímače**), ⌘C/⌘V, ⌘Tab, Shift+šipky, držení klávesy (autorepeat).
 - [ ] S drženým ⌘/⇧/⌥/⌃ ani s drženým tlačítkem myši kurzor na přijímač **nepřejde**.
 - [ ] Na přijímači chyťte okno a táhněte k hraně ovladače → kurzor u hrany zůstane; po puštění tlačítka projde zpět.
@@ -332,9 +352,8 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 - [ ] Odeberte zařízení v Nastavení → Zařízení → spojení se ukončí a znovu se nenaváže.
 - [ ] Odhad latence: pohyb kurzoru působí plynule (typicky 15–30 ms přes BLE).
 - [ ] Během ovládání ukončete MacBridge na ovladači z Terminálu (`killall MacBridge`, tj. SIGTERM) → lokální myš ihned funguje.
-- [ ] *(Volitelné, s rezervou)* `killall -9 MacBridge` během ovládání: ověřte, zda macOS obnoví pohyb kurzoru. Klávesnice
-      funguje vždy (event tap zaniká s procesem); kdyby kurzor nereagoval, spusťte MacBridge znovu a vypněte sdílení,
-      nebo se odhlaste klávesnicí (⇧⌘Q).
+- [ ] Během ovládání přijímače stojí kurzor na ovladači na místě, i když je v popředí jiná aplikace; vyzkoušejte i dlouhé tažení.
+- [ ] *(Volitelné)* `killall -9 MacBridge` během ovládání: kurzor na ovladači se má do 5 s zase začít hýbat.
 
 ---
 
@@ -344,7 +363,7 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
   slučuje (posílá se poslední pozice, ~125 Hz max.), takže je plynulý, ale ne tak okamžitý
   jako kabel. Hry a přesná grafika nejsou cílem.
 - **Kurzor na ovladači** během ovládání přijímače zůstává viditelný „zaparkovaný“ u hrany
-  (je odpojen od pohybu myši; skrývání kurzoru na pozadí není ve veřejném API spolehlivé).
+  (je odpojen od pohybu myši; při tažení delším než asi 4 s se může pohnout, po puštění se vrátí; skrývání kurzoru na pozadí není ve veřejném API spolehlivé).
 - **Více displejů**: hranice se počítá z ohraničujícího obdélníku všech displejů každého
   Macu. U nepravidelného uspořádání (např. displeje různé výšky) funguje přechod jen tam,
   kde displej skutečně sahá k vnější hraně.
@@ -363,8 +382,8 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 - **BLE vrstva** je bez systémového bondingu – bezpečnost zajišťuje aplikační kryptografie
   (viz výše); metadata (že spolu dva Macy komunikují, objem a časování) jsou viditelná v okolí.
 - **Tvrdý pád aplikace na ovladači** (SIGKILL, SIGSEGV): event tap zaniká s procesem, takže
-  klávesnice i kliky fungují lokálně. Zda WindowServer obnoví i vazbu kurzoru na myš
-  (`CGAssociateMouseAndMouseCursorPosition`), není ověřeno – viz volitelný krok v checklistu.
+  klávesnice i kliky fungují lokálně. Odpojení kurzoru od myši má samo vypršet do 5 s
+  (na skutečném pádu neověřeno, viz volitelný krok v checklistu).
   Běžné ukončení a SIGTERM/SIGINT/SIGHUP kurzor připojí vždy.
 - **Logitech Options+** a jiné nástroje s vlastním event tapem mohou ovlivnit pořadí událostí
   (např. přemapovaná tlačítka se přenesou až ve výsledné podobě).
@@ -378,7 +397,14 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 
 ## Testy
 
-`swift test` (swift-testing, 113 testů ve 22 sadách):
+`swift test` (swift-testing, 145 testů ve 27 sadách):
+
+- Bluetooth klávesnice a myš: délky reportů podle report mapy, boční tlačítka, vodorovný posun, slučování pohybu
+  bez posunutí kliknutí, přeplnění a zaseknutí fronty, zápis jen od aktivního ovladače,
+- zkratka pro přepnutí: přechod až po puštění kláves, okamžitý návrat s uvolněním, zrušení nouzovým únikem
+  nebo výpadkem, odmítnutí bez připraveného přijímače, stavy ikony,
+
+- držení místního kurzoru: návrat na místo po posunu, včasné obnovení odpojení, omezení četnosti oprav,
 
 - oprávnění podle role: přijímač se ptá jen na odesílání událostí (nahrávací náhrada ověřuje,
   že nevolá AX ani Sledování vstupu), Zpřístupnění samo přijímač „nepřipraví“, žádosti jen pro

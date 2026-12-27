@@ -30,8 +30,8 @@ public struct HIDBinding: Codable, Equatable, Sendable {
 public enum HIDInput: Equatable, Sendable {
     case move(dx: Double, dy: Double)
     case button(MouseButtonNumber, down: Bool)
-    /// Posun v řádcích; kladný = kolečko od sebe.
-    case scroll(lines: Double)
+    /// Posun v řádcích; `lines` kladný = kolečko od sebe, `pan` kladný = doprava.
+    case scroll(lines: Double, pan: Double)
     case key(keyCode: UInt16, down: Bool)
     case modifiers(keyCode: UInt16, flags: UInt64)
     case releaseAll
@@ -40,7 +40,7 @@ public enum HIDInput: Equatable, Sendable {
 public enum HIDReport: Equatable, Sendable {
     /// 1 B modifikátory, 1 B rezerva, 6 kláves.
     case keyboard(Data)
-    /// Tlačítka, X, Y, kolečko.
+    /// Tlačítka, X, Y, kolečko, vodorovný posun.
     case mouse(Data)
 }
 
@@ -96,7 +96,7 @@ public struct HIDReportBuilder: Sendable {
     private var modifiers: UInt8 = 0
     private var keys: [UInt8] = []
     private var buttons: UInt8 = 0
-    private var x = 0.0, y = 0.0, wheel = 0.0
+    private var x = 0.0, y = 0.0, wheel = 0.0, pan = 0.0
 
     public init() {}
 
@@ -107,14 +107,14 @@ public struct HIDReportBuilder: Sendable {
         case let .move(dx, dy):
             x += dx; y += dy
             return flushMotion()
-        case let .scroll(lines):
-            wheel += lines
+        case let .scroll(lines, dx):
+            wheel += lines; pan += dx
             return flushMotion()
         case let .button(number, down):
-            guard number < 3 else { return [] } // report má tři tlačítka
+            guard number < HIDDescriptor.mouseButtons else { return [] }
             let bit = UInt8(1) << number
             buttons = down ? buttons | bit : buttons & ~bit
-            return [.mouse(Data([buttons, 0, 0, 0]))]
+            return [.mouse(Data([buttons, 0, 0, 0, 0]))]
         case let .key(keyCode, down):
             guard let usage = HIDKeymap.usage(keyCode) else { return [] }
             return set(usage, down: down)
@@ -131,7 +131,7 @@ public struct HIDReportBuilder: Sendable {
             return modifiers == old ? [] : [keyboard]
         case .releaseAll:
             self = HIDReportBuilder()
-            return [keyboard, .mouse(Data(count: 4))]
+            return [HIDDescriptor.emptyKeyboard, HIDDescriptor.emptyMouse]
         }
     }
 
@@ -155,11 +155,11 @@ public struct HIDReportBuilder: Sendable {
     /// Celé jednotky se odešlou (po ±127), zlomky počkají na další pohyb.
     private mutating func flushMotion() -> [HIDReport] {
         func take(_ v: inout Double) -> Int { let n = Int(min(max(v, -4000), 4000)); v = abs(v) > 4000 ? 0 : v - Double(n); return n }
-        var dx = take(&x), dy = take(&y), w = take(&wheel)
+        var dx = take(&x), dy = take(&y), w = take(&wheel), h = take(&pan)
         var out: [HIDReport] = []
-        while dx != 0 || dy != 0 || w != 0 {
-            let part = [dx, dy, w].map { min(max($0, -127), 127) }
-            dx -= part[0]; dy -= part[1]; w -= part[2]
+        while dx != 0 || dy != 0 || w != 0 || h != 0 {
+            let part = [dx, dy, w, h].map { min(max($0, -127), 127) }
+            dx -= part[0]; dy -= part[1]; w -= part[2]; h -= part[3]
             out.append(.mouse(Data([buttons] + part.map { UInt8(bitPattern: Int8($0)) })))
         }
         return out

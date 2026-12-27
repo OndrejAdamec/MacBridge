@@ -18,7 +18,7 @@ final class InputInjector {
         switch message {
         case let .enter(x, y):
             position = CGPoint(x: CGFloat(x), y: CGFloat(y))
-            CGWarpMouseCursorPosition(position)
+            CursorSafety.place(position)
             postMouse(.mouseMoved, button: .left, dx: 0, dy: 0)
         case let .mouseMove(x, y, dx, dy):
             position = CGPoint(x: CGFloat(x), y: CGFloat(y))

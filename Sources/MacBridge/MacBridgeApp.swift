@@ -13,7 +13,7 @@ struct MacBridgeApp: App {
                 .environmentObject(updates)
         } label: {
             // Tečka v rohu ikony = je dostupná nová verze.
-            Image(nsImage: MenuBarIcon.image(symbol: menuIcon, badge: updates.hasUpdateIndicator))
+            Image(nsImage: MenuBarIcon.image(model.indicator, badge: updates.hasUpdateIndicator))
         }
         .menuBarExtraStyle(.window)
 
@@ -24,11 +24,5 @@ struct MacBridgeApp: App {
                 .frame(minWidth: 640, minHeight: 520)
         }
         .windowResizability(.contentMinSize)
-    }
-
-    private var menuIcon: String {
-        if model.isRemoteActive { return "arrow.left.arrow.right.square.fill" }
-        if model.sharingEnabled || model.acceptingInput { return "arrow.left.arrow.right.square" }
-        return "keyboard"
     }
 }

@@ -52,14 +52,6 @@ struct MenuView: View {
                 Label("Nainstalovat verzi \(version)…", systemImage: "arrow.down.circle.fill")
             }
             .buttonStyle(.borderedProminent)
-        } else if let update = updates.availableUpdate {
-            Button {
-                updates.openReleasePage()
-            } label: {
-                Label("Je dostupná verze \(update.version.description) – otevřít stránku vydání", systemImage: "arrow.down.circle.fill")
-            }
-            .buttonStyle(.borderedProminent)
-            .help("Otevře \(update.releasePageURL.absoluteString) ve výchozím prohlížeči.")
         }
         if updates.relaunchPostponed || (updates.readyOnQuitVersion != nil && updates.restartBlockingReason != nil),
            let reason = updates.restartBlockingReason {

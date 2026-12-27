@@ -35,6 +35,35 @@ public struct BridgeSettings: Codable, Equatable, Sendable {
     /// Poslední známá velikost obrazovky přijímače (pro náhled uspořádání bez spojení).
     public var lastRemoteSize: CodableSize = CodableSize(width: 1920, height: 1080)
     public var trustedPeers: [TrustedPeer] = []
+    // Pole přidaná později musí být volitelná, jinak by se starší uložené nastavení (a párování) nenačetlo.
+    private var receiverInputMode: ReceiverInputMode?
+    private var pointerSpeed: Double?
+    /// Ovladač: přijímače, které používají režim Bluetooth klávesnice a myši.
+    private var hidPeerKeys: [Data]?
+    private var hidBindingList: [HIDBinding]?
+
+    /// Přijímač: způsob přehrávání vstupu.
+    public var inputMode: ReceiverInputMode {
+        get { receiverInputMode ?? .events }
+        set { receiverInputMode = newValue }
+    }
+
+    /// Ovladač: násobek rychlosti ukazatele v režimu Bluetooth klávesnice a myši.
+    public var hidPointerSpeed: Double {
+        get { min(max(pointerSpeed ?? 1, 0.2), 3) }
+        set { pointerSpeed = newValue }
+    }
+
+    public var hidBindings: [HIDBinding] { hidBindingList ?? [] }
+    public var usesHID: Bool { trustedPeers.contains { hidPeerKeys?.contains($0.publicKey) == true } }
+
+    public mutating func setUsesHID(_ on: Bool, peer: Data) {
+        var keys = (hidPeerKeys ?? []).filter { $0 != peer }
+        if on { keys.append(peer) }
+        hidPeerKeys = keys
+    }
+
+    public mutating func setBinding(_ b: HIDBinding) { hidBindingList = hidBindings.filter { $0.peerKey != b.peerKey } + [b] }
 
     public init() {}
 
@@ -45,7 +74,11 @@ public struct BridgeSettings: Codable, Equatable, Sendable {
         trustedPeers.append(peer)
     }
 
-    public mutating func forget(_ key: Data) { trustedPeers.removeAll { $0.publicKey == key } }
+    public mutating func forget(_ key: Data) {
+        trustedPeers.removeAll { $0.publicKey == key }
+        setUsesHID(false, peer: key)
+        hidBindingList = hidBindings.filter { $0.peerKey != key }
+    }
 }
 
 public struct CodableSize: Codable, Equatable, Sendable {

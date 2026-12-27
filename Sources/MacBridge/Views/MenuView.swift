@@ -108,6 +108,13 @@ struct MenuView: View {
                     Text("Čekám na ověřené spojení s přijímačem.")
                 } else if !model.receiverAccepting {
                     Text("Přijímač zatím nepovolil přijímání vstupu.")
+                } else if model.hidState == .waiting {
+                    Text("Na přijímači otevřete Nastavení systému → Bluetooth a připojte „\(HIDPeripheral.advertisedName)“.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Nabídnout klávesnici a myš znovu") { model.retryHID() }
+                } else if model.hidState == .verifying {
+                    Text("Ověřuji přijímač – kurzor se na něm chvíli sám pohne. Nehýbejte jeho myší.")
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Připraveno – přejeďte kurzorem přes hranu: \(sideName(model.placement.side)).")
                 }
@@ -143,6 +150,11 @@ struct MenuView: View {
             .toggleStyle(.switch)
         if let missing = model.permissions.czechMissingSummary {
             Label(missing, systemImage: "hand.raised").font(.caption).foregroundStyle(.orange)
+        }
+        if model.settings.inputMode == .bluetoothHID {
+            Text("Režim Bluetooth klávesnice a myši. Poprvé připojte „\(HIDPeripheral.advertisedName)“ v nastavení Bluetooth.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Otevřít nastavení Bluetooth") { PermissionActions.openBluetoothSettings() }
         }
         if model.pairingWindowOpen {
             Label("Párování povoleno (2 min). Na ovladači zvolte „Spárovat“.", systemImage: "timer").font(.caption)

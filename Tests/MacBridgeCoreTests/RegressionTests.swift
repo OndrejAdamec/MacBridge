@@ -107,7 +107,7 @@ struct CaptureCleanupTests {
                 case .send(let msg), .move(let msg): h.fromController(h.controller.send(msg))
                 case .detachCursor: cursorAttached = false
                 case .attachCursor: cursorAttached = true
-                case .modeChanged: break
+                case .modeChanged, .hid: break
                 }
             }
         }

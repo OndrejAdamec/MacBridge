@@ -18,6 +18,8 @@ public struct CaptureStateMachine {
         case send(SecureMessage)
         /// Odeslat pohyb – smí se slučovat.
         case move(SecureMessage)
+        /// Vstup pro virtuální Bluetooth klávesnici a myš.
+        case hid(HIDInput)
         case modeChanged(remote: Bool, reason: String?)
     }
 
@@ -32,6 +34,9 @@ public struct CaptureStateMachine {
     public private(set) var remoteKeys: Set<UInt16> = []
     /// Klávesy držené při návratu – přijímač je už uvolnil, jejich autorepeat se nesmí psát lokálně.
     private var keysHeldOnReturn: Set<UInt16> = []
+    /// Režim Bluetooth klávesnice a myši: posílá se relativní pohyb a návrat řídí hlášená poloha kurzoru.
+    public private(set) var usesHID = false
+    private var edge = ReportedEdge()
 
     public init(local: CGRect, remote: CGRect, placement: Placement) {
         router = EdgeRouter(local: local, remote: remote, placement: placement)
@@ -42,6 +47,17 @@ public struct CaptureStateMachine {
         router.remote = remote
         router.placement = placement
     }
+
+    /// Změna režimu během ovládání přijímače vždy nejdřív vrátí vstup lokálně.
+    public mutating func setUsesHID(_ on: Bool) -> [Effect] {
+        guard on != usesHID else { return [] }
+        let effects = exitToLocal(reason: "Změnil se způsob ovládání.", warpTo: nil)
+        usesHID = on
+        return effects
+    }
+
+    /// Přijímač ohlásil skutečnou polohu kurzoru.
+    public mutating func noteRemoteCursor(_ p: CGPoint) { if isRemote { edge.cursor = p } }
 
     /// Smí kurzor přejít na přijímač? Při `false` se okamžitě vrátí lokálně.
     public mutating func setCanEnter(_ value: Bool, reason: String) -> [Effect] {
@@ -61,6 +77,7 @@ public struct CaptureStateMachine {
         remoteFlags = 0
         remoteKeys = []
         keysHeldOnReturn = []
+        edge = ReportedEdge()
         return (false, [.detachCursor(park: park),
                         .send(.enter(x: Float(rp.x), y: Float(rp.y))),
                         .modeChanged(remote: true, reason: nil)])
@@ -68,9 +85,17 @@ public struct CaptureStateMachine {
 
     /// Pohyb myši v režimu přijímače. Návrat hranou je blokován, dokud je na přijímači
     /// drženo tlačítko (tažení) nebo modifikátor – kurzor se jen ořízne u hrany.
-    public mutating func remoteMouseMoved(dx: Int64, dy: Int64) -> [Effect] {
+    /// `raw` je pohyb senzoru bez akcelerace; v režimu HID akceleraci přidá až přijímač.
+    public mutating func remoteMouseMoved(dx: Int64, dy: Int64, raw: CGVector? = nil) -> [Effect] {
         guard isRemote else { return [] }
         let allowReturn = remoteButtons.isEmpty && remoteFlags & ModifierBits.held == 0
+        if usesHID {
+            if let p = edge.returnPoint(dx: Double(dx), dy: Double(dy), local: router.local, remote: router.remote,
+                                        placement: router.placement, allowed: allowReturn) {
+                return exitToLocal(reason: nil, warpTo: p)
+            }
+            return [.hid(.move(dx: raw.map { Double($0.dx) } ?? Double(dx), dy: raw.map { Double($0.dy) } ?? Double(dy)))]
+        }
         switch router.remoteMouseMoved(delta: CGVector(dx: CGFloat(dx), dy: CGFloat(dy)), allowReturn: allowReturn) {
         case .moveRemote(let p):
             return [.move(.mouseMove(x: Float(p.x), y: Float(p.y), dx: Int16(clamping: dx), dy: Int16(clamping: dy)))]
@@ -84,6 +109,7 @@ public struct CaptureStateMachine {
     public mutating func remoteButton(_ button: MouseButtonNumber, down: Bool, clickState: UInt8) -> [Effect] {
         guard isRemote else { return [] }
         if down { remoteButtons.insert(button) } else { remoteButtons.remove(button) }
+        if usesHID { return [.hid(.button(button, down: down))] }
         let p = router.remotePoint ?? .zero
         return [.send(.mouseButton(button: button, down: down, clickState: max(clickState, 1), x: Float(p.x), y: Float(p.y)))]
     }
@@ -114,7 +140,15 @@ public struct CaptureStateMachine {
         case let .flagsChanged(_, flags): remoteFlags = flags
         default: break
         }
-        return [.send(message)]
+        guard usesHID else { return [.send(message)] }
+        switch message {
+        // Opakování držené klávesy si dělá přijímač sám.
+        case let .key(keyCode, down, _, autorepeat): return down && autorepeat ? [] : [.hid(.key(keyCode: keyCode, down: down))]
+        case let .flagsChanged(keyCode, flags): return [.hid(.modifiers(keyCode: keyCode, flags: flags))]
+        case let .scroll(line, _, point, _, continuous, _, _):
+            return [.hid(.scroll(lines: continuous ? Double(point) / 10 : Double(line)))]
+        default: return []
+        }
     }
 
     /// Jediná cesta zpět na lokální vstup. Idempotentní: v lokálním režimu nevrací nic.
@@ -126,7 +160,7 @@ public struct CaptureStateMachine {
         remoteFlags = 0
         keysHeldOnReturn = remoteKeys
         remoteKeys = []
-        return [.send(.leave), .attachCursor(warpTo: warpTo), .modeChanged(remote: false, reason: reason)]
+        return (usesHID ? [.hid(.releaseAll)] : []) + [.send(.leave), .attachCursor(warpTo: warpTo), .modeChanged(remote: false, reason: reason)]
     }
 }
 

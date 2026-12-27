@@ -19,6 +19,14 @@ public enum EngineOutput: Equatable {
     case sessionEstablished(peerKey: Data)
     case remoteDisplay(x: Double, y: Double, width: Double, height: Double, name: String)
     case receiverAccepting(Bool)
+    /// Přijímač používá režim Bluetooth klávesnice a myši.
+    case receiverHID(accepting: Bool)
+    /// Poloha kurzoru na přijímači (režim HID).
+    case remoteCursor(x: Float, y: Float)
+    /// Přijímač v režimu HID: začít/přestat hlásit polohu kurzoru.
+    case watchCursor(Bool)
+    /// Přijímač v režimu HID: umístit kurzor ke hraně, přes kterou uživatel přejel.
+    case placeCursor(x: Float, y: Float)
     /// Ovladač se musí okamžitě vrátit na lokální vstup.
     case failback(reason: String)
     /// Ukončit spojení (např. nedůvěryhodný protějšek).
@@ -56,10 +64,13 @@ public final class ReceiverEngine {
 
     /// Uživatel povolil přijímání vstupu (a aplikace má oprávnění).
     public private(set) var accepting = false
+    private let inputMode: ReceiverInputMode
 
-    public init(identity: DeviceIdentity, name: String, isTrusted: @escaping (Data) -> Bool) {
+    public init(identity: DeviceIdentity, name: String, inputMode: ReceiverInputMode = .events,
+                isTrusted: @escaping (Data) -> Bool) {
         self.identity = identity
         self.name = name
+        self.inputMode = inputMode
         self.isTrusted = isTrusted
     }
 
@@ -98,8 +109,24 @@ public final class ReceiverEngine {
     public func setAccepting(_ value: Bool) -> [EngineOutput] {
         accepting = value
         var out = value ? [] : releaseAll()
-        out += sendSecure(.receiverState(accepting: value))
+        out += sendState()
+        if !value, inputMode == .bluetoothHID { out.append(.watchCursor(false)) }
         return out
+    }
+
+    /// V režimu HID se `receiverState` hlásí vždy jako „nepřijímá“: starší ovladač, který režim nezná,
+    /// tak nezačne posílat události, které by se tu nepřehrály. `hidState` musí jít první.
+    private func sendState() -> [EngineOutput] {
+        switch inputMode {
+        case .events: return sendSecure(.receiverState(accepting: accepting))
+        case .bluetoothHID: return sendSecure(.hidState(accepting: accepting)) + sendSecure(.receiverState(accepting: false))
+        }
+    }
+
+    /// Poslat ovladači polohu kurzoru (jen režim HID a jen se svolením uživatele).
+    public func reportCursor(x: Double, y: Double) -> [EngineOutput] {
+        guard inputMode == .bluetoothHID, accepting else { return [] }
+        return sendSecure(.cursor(x: Float(x), y: Float(y)))
     }
 
     public func setDisplay(x: Double, y: Double, width: Double, height: Double) -> [EngineOutput] {
@@ -188,16 +215,23 @@ public final class ReceiverEngine {
         case .hello:
             var out: [EngineOutput] = [.sessionEstablished(peerKey: peer)]
             if let display { out += sendSecure(display) }
-            out += sendSecure(.receiverState(accepting: accepting))
+            out += sendState()
             return out
         case .heartbeat(let seq):
             return sendSecure(.heartbeatAck(seq: seq))
         case .leave, .releaseAll:
-            return releaseAll()
-        case .displayInfo, .receiverState, .heartbeatAck:
+            return releaseAll() + (inputMode == .bluetoothHID ? [.watchCursor(false)] : [])
+        case .displayInfo, .receiverState, .heartbeatAck, .hidState, .cursor:
             return []
+        case .watchCursor(let on):
+            return inputMode == .bluetoothHID && (accepting || !on) ? [.watchCursor(on)] : []
         default:
             guard msg.isInputEvent, accepting else { return [] }
+            guard inputMode == .events else {
+                // Klávesy a myš přicházejí jako Bluetooth příslušenství; tudy se nesmí přehrát nic.
+                if case let .enter(x, y) = msg, x.isFinite, y.isFinite { return [.placeCursor(x: x, y: y)] }
+                return []
+            }
             switch msg {
             case let .mouseMove(x, y, _, _), let .enter(x, y), let .mouseButton(_, _, _, x, y):
                 pointer = (x, y)
@@ -232,6 +266,7 @@ public final class ReceiverEngine {
     /// Spojení zaniklo (BLE odpojení).
     public func disconnected() -> [EngineOutput] {
         var out = releaseAll()
+        if inputMode == .bluetoothHID { out.append(.watchCursor(false)) }
         if responder != nil { out += abortPairing("Spojení přerušeno během párování.", notifyPeer: false) }
         channel = nil
         linkActiveAt = nil
@@ -369,6 +404,8 @@ public final class ControllerEngine {
             switch msg {
             case let .displayInfo(x, y, w, h, name): return [.remoteDisplay(x: x, y: y, width: w, height: h, name: name)]
             case .receiverState(let accepting): return [.receiverAccepting(accepting)]
+            case .hidState(let accepting): return [.receiverHID(accepting: accepting)]
+            case let .cursor(x, y): return x.isFinite && y.isFinite ? [.remoteCursor(x: x, y: y)] : []
             default: return []
             }
         case .pairCommit, .pairReveal, .sessionInit:

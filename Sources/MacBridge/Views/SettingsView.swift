@@ -27,6 +27,18 @@ struct GeneralTab: View {
             .pickerStyle(.radioGroup)
             Text("Ovladač je Mac s fyzickou klávesnicí a myší (např. Mac Pro). Přijímač je Mac, který se ovládá (např. Mac mini).")
                 .font(.caption).foregroundStyle(.secondary)
+            if model.role == .receiver {
+                Picker("Způsob ovládání tohoto Macu", selection: Binding(get: { model.settings.inputMode }, set: { model.setInputMode($0) })) {
+                    ForEach(ReceiverInputMode.allCases, id: \.self) { Text($0.czechName).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                Text("V režimu Bluetooth klávesnice a myši vidí macOS ovladač jako běžné příslušenství. MacBridge tu jen hlásí polohu kurzoru, aby fungoval přejezd přes okraj.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if model.settings.usesHID {
+                Slider(value: Binding(get: { model.settings.hidPointerSpeed }, set: { model.setPointerSpeed($0) }), in: 0.2...3) {
+                    Text("Rychlost ukazatele na přijímači")
+                } minimumValueLabel: { Text("Pomaleji") } maximumValueLabel: { Text("Rychleji") }
+            }
             LabeledContent("Stav", value: model.connectionText)
             LabeledContent("Bluetooth", value: model.bluetooth.czech)
             LabeledContent("Otisk tohoto zařízení", value: model.fingerprint)
@@ -143,7 +155,13 @@ struct PermissionsTab: View {
                 row("Bluetooth", detail: "Přímé spojení obou Maců. Systém se zeptá při prvním použití.",
                     ok: model.bluetooth == .ready, request: nil, pane: .bluetooth)
             }
-            if PermissionActions.usesProtectionOverride {
+            if model.role == .receiver, model.settings.inputMode == .events {
+                Section("Bez širokého oprávnění") {
+                    Text("Tento Mac může ovladač přijmout jako Bluetooth klávesnici a myš. Pak stačí jen Bluetooth.")
+                    Button("Použít Bluetooth klávesnici a myš") { model.setInputMode(.bluetoothHID) }
+                }
+            }
+            if PermissionActions.usesProtectionOverride, !model.permissions.required.isEmpty {
                 Section("Jak povolit na tomto Macu") {
                     Text(overrideSteps)
                     Text(overrideNote).font(.caption).foregroundStyle(.secondary)

@@ -19,6 +19,8 @@ final class InputCapture {
         var send: (SecureMessage) -> Void
         /// Pohyb – smí se slučovat (posílá se jen poslední pozice).
         var move: (SecureMessage) -> Void
+        /// Vstup pro Bluetooth klávesnici a myš (jen v režimu HID).
+        var hid: (HIDInput) -> Void
         var modeChanged: (_ remote: Bool, _ reason: String?) -> Void
         /// Uživatel stiskl nouzovou zkratku.
         var emergency: () -> Void
@@ -108,6 +110,10 @@ final class InputCapture {
         }
     }
 
+    func setUsesHID(_ on: Bool) { lock.withLock { apply(machine.setUsesHID(on)) } }
+
+    func noteRemoteCursor(_ p: CGPoint) { lock.withLock { machine.noteRemoteCursor(p) } }
+
     /// Kontrola zdraví tapu (volat periodicky z jiného vlákna).
     func checkHealth() {
         guard let tap = lock.withLock({ self.tap }) else { return }
@@ -129,6 +135,7 @@ final class InputCapture {
                 if let point { CGWarpMouseCursorPosition(point) }
             case .send(let m): callbacks.send(m)
             case .move(let m): callbacks.move(m)
+            case .hid(let input): callbacks.hid(input)
             case let .modeChanged(remote, reason): callbacks.modeChanged(remote, reason)
             }
         }
@@ -181,7 +188,7 @@ final class InputCapture {
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             return machine.remoteMouseMoved(dx: event.getIntegerValueField(.mouseEventDeltaX),
-                                            dy: event.getIntegerValueField(.mouseEventDeltaY))
+                                            dy: event.getIntegerValueField(.mouseEventDeltaY), raw: rawMotion(event))
         case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
             let down = type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
             return machine.remoteButton(UInt8(clamping: event.getIntegerValueField(.mouseEventButtonNumber)), down: down,
@@ -201,6 +208,13 @@ final class InputCapture {
         default:
             return []
         }
+    }
+
+    /// Pohyb bez akcelerace tohoto Macu; některé zdroje ho neuvádějí, pak platí běžný pohyb.
+    private func rawMotion(_ event: CGEvent) -> CGVector? {
+        guard machine.usesHID, let fx = CGEventField(rawValue: 170), let fy = CGEventField(rawValue: 171) else { return nil }
+        let v = CGVector(dx: event.getDoubleValueField(fx), dy: event.getDoubleValueField(fy))
+        return v == .zero || !v.dx.isFinite || !v.dy.isFinite ? nil : v
     }
 
     /// Jakékoliv tlačítko myši (vč. bočních tlačítek MX Master) držené lokálně.

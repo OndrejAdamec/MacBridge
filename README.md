@@ -8,6 +8,8 @@
 
 Vyžaduje macOS 14 nebo novější. Aplikace má vlastní podpis a není notarizovaná. Po aktualizaci může být potřeba znovu udělit oprávnění.
 
+**Novinky v 0.1.5** – Nový režim **Bluetooth klávesnice a myš**: přijímač na macOS 27.3+ už nepotřebuje System & App Protection Override. Zapíná se na přijímači v Nastavení → Obecné. Aktualizujte oba Macy.
+
 **Novinky v 0.1.4** – Kurzor už po stisku šipek a F‑kláves neuvízne na přijímači. Mrtvé Bluetooth spojení se samo obnoví a navazování má časový limit. Klávesa držená při přechodu hranou se nezačne psát na druhém Macu. Neověřené zařízení neblokuje přijímač. Tlačítko „Požádat“ na macOS 27.3+ otevře správný panel a aplikace ukáže postup. Aktualizujte oba Macy.
 
 **Novinky v 0.1.3** – Přijímač kontroluje pouze odesílání událostí a Bluetooth. Při ztrátě potřebného oprávnění se sdílení nebo přijímání vypne. Rozsah oprávnění pro odesílání událostí určuje macOS. Z verze 0.1.2 použijte **Zkontrolovat aktualizace…**, z 0.1.1 nainstalujte nový ZIP ručně.
@@ -116,7 +118,7 @@ Skript spustí testy, sestaví release pro **arm64 + x86_64**, ověří, že bin
 složí `dist/MacBridge.app`, vloží do ní `Sparkle.framework` (ověří, že je univerzální a má platný
 podpis), upraví rpath, zkontroluje připnutý veřejný klíč a kanál v Info.plist (jinak skončí chybou),
 podepíše aplikaci, ověří ji `codesign --verify --deep --strict` a vytvoří `dist/MacBridge.zip`
-pro přenos na druhý Mac. Výchozí verze je 0.1.4 (`VERSION=… scripts/build-app.sh` ji změní).
+pro přenos na druhý Mac. Výchozí verze je 0.1.5 (`VERSION=… scripts/build-app.sh` ji změní).
 
 Sparkle **2.10.1** je připnutý v `Package.swift` jako binární balíček SwiftPM (URL + kontrolní
 součet SHA‑256); při prvním sestavení se stáhne z GitHubu projektu Sparkle.
@@ -192,7 +194,7 @@ nalezená verze a volby (UserDefaults `MacBridge.updates.v1`).
 
 ### Vydání nové verze (správce)
 
-1. Zvyšte verzi: `VERSION=0.1.5 scripts/build-app.sh` (nebo upravte výchozí hodnotu ve skriptu).
+1. Zvyšte verzi: `VERSION=0.1.6 scripts/build-app.sh` (nebo upravte výchozí hodnotu ve skriptu).
 2. `scripts/sign-release.sh` – vytvoří `dist/release/MacBridge-vX.Y.Z.zip` a `dist/release/appcast.xml`,
    oba podepíše klíčem EdDSA z Klíčenky (účet `MacBridge-OndrejAdamec-updates`) a podpisy ověří.
    Nic nepublikuje. Pokud klíč v Klíčence není nebo neodpovídá připnutému klíči, skončí chybou.
@@ -244,6 +246,22 @@ systém nabízí povolit ovládání jen **vybraných aplikací** a volbu „Pt�
 - Ovladač od 27.3 ověřuje Zpřístupnění **pro všechny aplikace** (`AXIsProcessTrusted` by vrátil
   „ano“ i při povolení jen pro jednu aplikaci). Omezené povolení se ukáže jako chybějící.
 - Udělujte jen to, co odpovídá vašemu záměru. MacBridge žádné ochrany neobchází a oprávnění sám nemění.
+
+### Režim Bluetooth klávesnice a myš (bez Override)
+
+Ovladač se přijímači hlásí jako běžná Bluetooth klávesnice a myš (HID over GATT). Přijímač pak
+nepotřebuje žádné oprávnění kromě Bluetooth. Ovladač dál potřebuje Zpřístupnění a Sledování vstupu.
+
+1. Oba Macy musí mít verzi 0.1.5 nebo novější a být spárované v MacBridge.
+2. Na přijímači: Nastavení → Obecné → **Bluetooth klávesnice a myš** a zapněte **Přijímat vstup z ovladače**.
+3. Na přijímači otevřete Nastavení systému → Bluetooth a připojte **MacBridge HID**.
+4. Při prvním připojení se kurzor na přijímači asi dvě sekundy sám pohybuje. Ovladač tím ověřuje, že
+   klávesnici připojil opravdu spárovaný Mac. Bez úspěšného ověření mu žádný vstup nepošle.
+
+MacBridge na přijímači hlásí polohu kurzoru (kvůli návratu přes okraj) a při přejezdu ho umístí ke správné hraně.
+
+Omezení: tři tlačítka myši, svislý posun, bez gest a bez vodorovného posunu; klávesa fn/🌐 a mediální klávesy se
+nepřenášejí. Rychlost ukazatele a rozložení kláves určuje přijímač (násobek rychlosti lze změnit na ovladači).
 
 ### Spárování
 
@@ -360,7 +378,7 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 
 ## Testy
 
-`swift test` (swift-testing, 95 testů v 18 sadách):
+`swift test` (swift-testing, 113 testů ve 22 sadách):
 
 - oprávnění podle role: přijímač se ptá jen na odesílání událostí (nahrávací náhrada ověřuje,
   že nevolá AX ani Sledování vstupu), Zpřístupnění samo přijímač „nepřipraví“, žádosti jen pro

@@ -36,8 +36,8 @@ struct SystemPermissionProbe: PermissionProbe {
 }
 
 enum PermissionActions {
-    static func snapshot(for role: DeviceRole) -> PermissionSnapshot {
-        PermissionSnapshot.read(role: role, probe: SystemPermissionProbe())
+    static func snapshot(for settings: BridgeSettings) -> PermissionSnapshot {
+        PermissionSnapshot.read(role: settings.role, inputMode: settings.inputMode, probe: SystemPermissionProbe())
     }
 
     /// Vyvolá systémový dotaz – jen pro oprávnění, které daná role skutečně potřebuje.
@@ -81,6 +81,11 @@ enum PermissionActions {
         case .inputMonitoring: return .inputMonitoring
         case .postEvents: return usesProtectionOverride ? .accessibility : .privacy
         }
+    }
+
+    /// Seznam Bluetooth zařízení (ne oprávnění).
+    static func openBluetoothSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") { NSWorkspace.shared.open(url) }
     }
 
     static func open(_ pane: Pane) {

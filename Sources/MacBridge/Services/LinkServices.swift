@@ -17,9 +17,25 @@ enum LinkEvent {
     case remoteDisplay(CGRect, name: String)
     case receiverAccepting(Bool)
     case remoteActive(Bool)
+    /// Ovladač: stav Bluetooth klávesnice a myši.
+    case hid(HIDLinkState)
+    /// Ovladač: zapamatovat, zda přijímač používá režim HID.
+    case peerUsesHID(Bool, peerKey: Data)
+    case hidBound(HIDBinding)
     case captureFailed
     case emergencyStop
     case message(String)
+}
+
+/// Stav virtuální Bluetooth klávesnice a myši na ovladači.
+enum HIDLinkState: Equatable {
+    /// Přijímač používá systémové události.
+    case off
+    /// Přijímač zatím klávesnici a myš nepřipojil.
+    case waiting
+    /// Ověřuje se, že je připojil opravdu spárovaný přijímač.
+    case verifying
+    case ready
 }
 
 private func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -61,6 +77,23 @@ final class ControllerService {
     private var placement: Placement
     private var lastConnectAttempt: TimeInterval = 0
 
+    // Režim Bluetooth klávesnice a myši
+    private var hid: HIDPeripheral?
+    private var hidBuilder = HIDReportBuilder()
+    /// Přijímač v této relaci ohlásil režim HID.
+    private var sessionUsesHID = false
+    private var hidAccepting = false
+    private var bindings: [HIDBinding]
+    /// Ověřený přijímač – jen on smí dostávat vstup.
+    private var boundHost: UUID?
+    private var proof: (host: UUID, proof: HIDBindingProof)?
+    private var rejectedHosts: [UUID: (until: TimeInterval, delay: TimeInterval)] = [:]
+    private var pendingMotion: (dx: Double, dy: Double) = (0, 0)
+    private var pointerSpeed: Double
+    private var hidState = HIDLinkState.off
+    private let startWithHID: Bool
+    private var rng = SystemRandomNumberGenerator()
+
     init(identity: DeviceIdentity, name: String, settings: BridgeSettings, localBounds: CGRect,
          emit: @escaping (LinkEvent) -> Void) {
         let trust = self.trust
@@ -68,6 +101,9 @@ final class ControllerService {
         engine = ControllerEngine(identity: identity, name: name) { trust.contains($0) }
         central = ControllerCentral(queue: queue)
         placement = settings.placement
+        bindings = settings.hidBindings
+        pointerSpeed = settings.hidPointerSpeed
+        startWithHID = settings.usesHID
         self.localBounds = localBounds
         let emitMain: (LinkEvent) -> Void = { e in DispatchQueue.main.async { emit(e) } }
         self.emit = emitMain
@@ -87,6 +123,8 @@ final class ControllerService {
     func start() {
         queue.async { [weak self] in
             guard let self else { return }
+            // Klávesnice musí být zveřejněná dřív, než se přijímač připojí a začne zjišťovat služby.
+            if self.startWithHID { self.startHID(reconnect: false) }
             self.central.start()
             self.timers.append(self.makeTimer(interval: 0.05) { [weak self] in self?.tick() })
             self.timers.append(self.makeTimer(interval: 0.008) { [weak self] in self?.flushMove(force: false) })
@@ -100,6 +138,9 @@ final class ControllerService {
             self.timers.forEach { $0.cancel() }
             self.timers = []
             self.capture = nil
+            self.releaseHID()
+            self.hid?.stop()
+            self.hid = nil
             self.central.stop()
         }
     }
@@ -111,6 +152,7 @@ final class ControllerService {
             // Přechod na jiný přijímač: stará relace nesmí přežít na novém spojení.
             if self.central.connectedID != id, self.central.isConnected {
                 self.perform(self.engine.disconnected())
+                self.resetSessionHID()
                 self.updateCaptureGeometry()
                 self.emit(.session(ready: false, peerKey: nil))
             }
@@ -143,7 +185,9 @@ final class ControllerService {
     func updateTrusted(_ peers: [TrustedPeer]) {
         trust.set(peers)
         queue.async {
+            self.bindings.removeAll { !self.trust.contains($0.peerKey) }
             if let key = self.engine.sessionPeerKey, !self.trust.contains(key) {
+                self.stopHID()
                 self.central.disconnect()
             }
             self.maybeConnect()
@@ -158,6 +202,17 @@ final class ControllerService {
         queue.async {
             self.placement = p
             self.updateCaptureGeometry()
+        }
+    }
+
+    func updateHIDPointerSpeed(_ speed: Double) { queue.async { self.pointerSpeed = speed } }
+
+    /// Znovu zveřejnit klávesnici a navázat spojení, když ji přijímač nenašel.
+    func retryHID() {
+        queue.async {
+            guard self.hid != nil else { return }
+            self.stopHID()
+            self.startHID(reconnect: true)
         }
     }
 
@@ -194,6 +249,14 @@ final class ControllerService {
                         guard let self else { return }
                         self.moveLock.withLock { self.pendingMove = m }
                     },
+                    hid: { [weak self] input in
+                        guard let self else { return }
+                        if case let .move(dx, dy) = input {
+                            self.moveLock.withLock { self.pendingMotion.dx += dx; self.pendingMotion.dy += dy }
+                        } else {
+                            self.queue.async { self.sendHID(input) }
+                        }
+                    },
                     modeChanged: { [weak self] remote, reason in
                         self?.emit(.remoteActive(remote))
                         if let reason { self?.emit(.message(reason)) }
@@ -220,7 +283,156 @@ final class ControllerService {
     private func updateCaptureGeometry() {
         guard let capture else { return }
         capture.update(local: localBounds, remote: remoteRect ?? .zero, placement: placement)
-        capture.setCanEnter(sharing && engine.hasSession && receiverAccepting && remoteRect != nil)
+        capture.setUsesHID(sessionUsesHID)
+        let ready = sessionUsesHID ? hidAccepting && boundHost != nil : receiverAccepting
+        capture.setCanEnter(sharing && engine.hasSession && ready && remoteRect != nil)
+    }
+
+    // MARK: Bluetooth klávesnice a myš
+
+    private func startHID(reconnect: Bool) {
+        guard hid == nil else { return }
+        let h = HIDPeripheral(queue: queue)
+        h.onError = { [weak self] in self?.emit(.message($0)) }
+        if reconnect {
+            h.onPublished = { [weak self, weak h] in
+                h?.onPublished = nil
+                // Přijímač zjišťuje služby při navázání spojení, proto ho jednou navázat znovu.
+                self?.queue.asyncAfter(deadline: .now() + 0.5) {
+                    guard let self, self.hid != nil, self.hid === h, h?.readyHosts.isEmpty == true else { return }
+                    self.central.dropConnection()
+                }
+            }
+        }
+        hid = h
+        h.start()
+    }
+
+    private func stopHID() {
+        capture?.forceLocal(reason: nil)
+        releaseHID()
+        hid?.stop()
+        hid = nil
+        boundHost = nil
+        proof = nil
+        rejectedHosts = [:]
+        setHIDState(.off)
+        updateCaptureGeometry()
+    }
+
+    /// Šifrovaná relace skončila. Bluetooth klávesnice může zůstat připojená, proto nejdřív uvolnit vše držené.
+    private func resetSessionHID() {
+        releaseHID()
+        proof = nil
+        boundHost = nil
+        sessionUsesHID = false
+        hidAccepting = false
+    }
+
+    private func setHIDState(_ s: HIDLinkState) {
+        guard s != hidState else { return }
+        hidState = s
+        emit(.hid(s))
+    }
+
+    /// Uvolnit na přijímači vše držené a zahodit nedoručený vstup.
+    private func releaseHID() {
+        moveLock.withLock { pendingMotion = (0, 0) }
+        let reports = hidBuilder.reports(for: .releaseAll)
+        guard let hid, let boundHost else { return }
+        hid.discardPending()
+        hid.send(reports, to: boundHost, now: now())
+    }
+
+    private func sendHID(_ input: HIDInput) {
+        if input == .releaseAll { releaseHID(); return }
+        guard let hid, let host = boundHost, capture?.isRemote == true else { return }
+        flushHIDMotion(force: true)
+        switch input {
+        case .modifiers(HIDKeymap.capsLockKeyCode, _):
+            // Caps Lock je přepínač: krátký stisk (macOS ignoruje příliš krátký).
+            hid.send(hidBuilder.set(HIDKeymap.capsLockUsage, down: true), to: host, now: now())
+            queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, let host = self.boundHost else { return }
+                self.hid?.send(self.hidBuilder.set(HIDKeymap.capsLockUsage, down: false), to: host, now: now())
+            }
+        case .scroll(let lines):
+            // Zachycený posun už obsahuje „přirozený směr“ tohoto Macu; přijímač použije vlastní nastavení.
+            let natural = UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
+            hid.send(hidBuilder.reports(for: .scroll(lines: natural ? -lines : lines)), to: host, now: now())
+        default:
+            hid.send(hidBuilder.reports(for: input), to: host, now: now())
+        }
+    }
+
+    private func flushHIDMotion(force: Bool) {
+        guard let hid, let host = boundHost, force || hid.backlog < 3 else { return }
+        let m = moveLock.withLock { () -> (dx: Double, dy: Double) in defer { pendingMotion = (0, 0) }; return pendingMotion }
+        guard m.dx != 0 || m.dy != 0 else { return }
+        hid.send(hidBuilder.reports(for: .move(dx: m.dx * pointerSpeed, dy: m.dy * pointerSpeed)), to: host, now: now())
+    }
+
+    /// Vybrat a ověřit zařízení, které smí dostávat vstup (volá se z `tick`).
+    private func updateHID() {
+        guard let hid else { return }
+        let t = now()
+        if hid.isStalled(now: t) {
+            capture?.forceLocal(reason: "Bluetooth klávesnice nestíhá – návrat na tento Mac.")
+            releaseHID()
+        }
+        let hosts = hid.readyHosts
+        if let b = boundHost, !hosts.contains(b) {
+            boundHost = nil
+            updateCaptureGeometry()
+        }
+        if let p = proof, !hosts.contains(p.host) || !sessionUsesHID || !hidAccepting { endProof() }
+        hid.setAdvertising(boundHost == nil && proof == nil)
+        guard sessionUsesHID, let key = engine.sessionPeerKey else { setHIDState(.off); return }
+        if boundHost != nil { setHIDState(.ready); return }
+
+        if let known = bindings.first(where: { $0.peerKey == key }), hosts.contains(known.centralID) {
+            bind(known.centralID)
+            return
+        }
+        if proof == nil, hidAccepting, let rect = remoteRect,
+           let host = hosts.first(where: { rejectedHosts[$0].map { t > $0.until } ?? true }) {
+            proof = (host, HIDBindingProof(bounds: rect, now: t))
+            sendSecure(.watchCursor(true))
+        }
+        setHIDState(hosts.isEmpty ? .waiting : .verifying)
+        guard var p = proof else { return }
+        let action = p.proof.tick(now: t, using: &rng)
+        proof = p
+        switch action {
+        case .none: break
+        case let .move(dx, dy):
+            var builder = HIDReportBuilder()
+            for _ in 0..<6 { hid.send(builder.reports(for: .move(dx: dx / 6, dy: dy / 6)), to: p.host, now: t) }
+        case .success:
+            endProof()
+            let b = HIDBinding(peerKey: key, centralID: p.host)
+            bindings = bindings.filter { $0.peerKey != key } + [b]
+            emit(.hidBound(b))
+            bind(p.host)
+        case .failure:
+            endProof()
+            // Prodlužovat odstup, ať se kurzor na přijímači nehýbe pořád dokola.
+            let delay = min((rejectedHosts[p.host]?.delay ?? 2.5) * 2, 120)
+            rejectedHosts[p.host] = (t + delay, delay)
+        }
+    }
+
+    private func endProof() {
+        guard proof != nil else { return }
+        proof = nil
+        sendSecure(.watchCursor(false))
+    }
+
+    private func bind(_ host: UUID) {
+        boundHost = host
+        hidBuilder = HIDReportBuilder()
+        setHIDState(.ready)
+        updateCaptureGeometry()
     }
 
     private func maybeConnect() {
@@ -270,6 +482,7 @@ final class ControllerService {
         moveLock.withLock { pendingMove = nil }
         receiverAccepting = false
         perform(engine.disconnected())
+        resetSessionHID()
         // Spojení skončilo dřív, než párování začalo (rozběhnuté párování už ukončil engine):
         // zkusit to ještě jednou či dvakrát, pak skončit i v UI.
         if let id, pairingTarget == id {
@@ -307,11 +520,13 @@ final class ControllerService {
         central.checkConnectTimeout()
         checkPairingConnectLimit()
         perform(engine.tick(now: now(), isRemote: capture?.isRemote ?? false))
+        updateHID()
         capture?.checkHealth()
         maybeConnect()
     }
 
     private func flushMove(force: Bool) {
+        if sessionUsesHID { flushHIDMotion(force: false); return }
         guard force || central.backlog < 4 else { return }
         let move = moveLock.withLock { () -> SecureMessage? in
             defer { pendingMove = nil }
@@ -356,9 +571,28 @@ final class ControllerService {
                 emit(.remoteDisplay(remoteRect!, name: name))
                 updateCaptureGeometry()
             case .receiverAccepting(let a):
+                guard !sessionUsesHID else { break } // v režimu HID rozhoduje receiverHID
+                if hid != nil, let key = engine.sessionPeerKey { // přijímač se vrátil k systémovým událostem
+                    stopHID()
+                    emit(.peerUsesHID(false, peerKey: key))
+                }
                 receiverAccepting = a
                 emit(.receiverAccepting(a))
                 updateCaptureGeometry()
+            case .receiverHID(let a):
+                let first = !sessionUsesHID
+                sessionUsesHID = true
+                hidAccepting = a
+                emit(.receiverAccepting(a))
+                if first, let key = engine.sessionPeerKey { emit(.peerUsesHID(true, peerKey: key)) }
+                startHID(reconnect: true)
+                updateCaptureGeometry()
+            case let .remoteCursor(x, y):
+                let p = CGPoint(x: CGFloat(x), y: CGFloat(y))
+                proof?.proof.noteCursor(p)
+                capture?.noteRemoteCursor(p)
+            case .watchCursor, .placeCursor:
+                break
             case .failback(let reason):
                 if capture?.isRemote == true { capture?.forceLocal(reason: reason) }
             case .disconnect(let reason):
@@ -395,12 +629,14 @@ final class ReceiverService {
     private var fragmenter = Fragmenter()
     private var reassembler = Reassembler()
     private var timer: DispatchSourceTimer?
+    private var cursorTimer: DispatchSourceTimer?
+    private var lastCursor: CGPoint?
     private var wasPairingOpen = false
 
     init(identity: DeviceIdentity, name: String, settings: BridgeSettings, emit: @escaping (LinkEvent) -> Void) {
         let trust = self.trust
         trust.set(settings.trustedPeers)
-        engine = ReceiverEngine(identity: identity, name: name) { trust.contains($0) }
+        engine = ReceiverEngine(identity: identity, name: name, inputMode: settings.inputMode) { trust.contains($0) }
         peripheral = ReceiverPeripheral(queue: queue, name: name)
         let emitMain: (LinkEvent) -> Void = { e in DispatchQueue.main.async { emit(e) } }
         self.emit = emitMain
@@ -441,6 +677,7 @@ final class ReceiverService {
             self.perform(self.engine.disconnected())
             self.timer?.cancel()
             self.timer = nil
+            self.watchCursor(false)
             self.peripheral.stop()
         }
     }
@@ -495,6 +732,24 @@ final class ReceiverService {
         syncPairingWindow()
     }
 
+    /// Hlášení polohy kurzoru ovladači (režim HID). Čtení polohy nevyžaduje žádné oprávnění.
+    private func watchCursor(_ on: Bool) {
+        lastCursor = nil
+        guard on != (cursorTimer != nil) else { return }
+        cursorTimer?.cancel()
+        cursorTimer = nil
+        guard on else { return }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now(), repeating: 1.0 / 60, leeway: .milliseconds(2))
+        t.setEventHandler { [weak self] in
+            guard let self, let p = CGEvent(source: nil)?.location, p != self.lastCursor else { return }
+            self.lastCursor = p
+            self.perform(self.engine.reportCursor(x: p.x, y: p.y))
+        }
+        t.resume()
+        cursorTimer = t
+    }
+
     private func syncPairingWindow() {
         let open = engine.isPairingWindowOpen
         if open != wasPairingOpen {
@@ -531,7 +786,13 @@ final class ReceiverService {
                 emit(.message(reason))
             case .info(let text):
                 emit(.message(text))
-            case .remoteDisplay, .receiverAccepting, .failback:
+            case .watchCursor(let on):
+                watchCursor(on)
+            case let .placeCursor(x, y):
+                CGWarpMouseCursorPosition(CGPoint(x: CGFloat(x), y: CGFloat(y)))
+                CGAssociateMouseAndMouseCursorPosition(1) // jinak by systém myš na čtvrt sekundy ignoroval
+                watchCursor(true)
+            case .remoteDisplay, .receiverAccepting, .failback, .receiverHID, .remoteCursor:
                 break
             }
         }

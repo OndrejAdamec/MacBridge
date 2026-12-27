@@ -79,6 +79,12 @@ public enum SecureMessage: Equatable, Sendable {
     case flagsChanged(keyCode: UInt16, flags: UInt64)
     /// Uvolnit všechny držené klávesy a tlačítka.
     case releaseAll
+    /// Přijímač → ovladač: přijímač používá režim Bluetooth klávesnice a myši; smí se ovládat?
+    case hidState(accepting: Bool)
+    /// Ovladač → přijímač: hlásit polohu kurzoru.
+    case watchCursor(Bool)
+    /// Přijímač → ovladač: skutečná poloha kurzoru.
+    case cursor(x: Float, y: Float)
 
     public func encoded() -> Data {
         var w = ByteWriter()
@@ -100,6 +106,9 @@ public enum SecureMessage: Equatable, Sendable {
             w.u8(0x15); w.u16(keyCode); w.bool(down); w.u64(flags); w.bool(autorepeat)
         case let .flagsChanged(keyCode, flags): w.u8(0x16); w.u16(keyCode); w.u64(flags)
         case .releaseAll: w.u8(0x17)
+        case let .hidState(accepting): w.u8(0x18); w.bool(accepting)
+        case let .watchCursor(on): w.u8(0x19); w.bool(on)
+        case let .cursor(x, y): w.u8(0x1A); w.f32(x); w.f32(y)
         }
         return w.data
     }
@@ -122,6 +131,9 @@ public enum SecureMessage: Equatable, Sendable {
         case 0x15: return .key(keyCode: try r.u16(), down: try r.bool(), flags: try r.u64(), autorepeat: try r.bool())
         case 0x16: return .flagsChanged(keyCode: try r.u16(), flags: try r.u64())
         case 0x17: return .releaseAll
+        case 0x18: return .hidState(accepting: try r.bool())
+        case 0x19: return .watchCursor(try r.bool())
+        case 0x1A: return .cursor(x: try r.f32(), y: try r.f32())
         default: throw WireError.unknownKind(kind)
         }
     }

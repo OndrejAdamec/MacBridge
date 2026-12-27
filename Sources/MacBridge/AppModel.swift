@@ -29,6 +29,7 @@ final class AppModel: ObservableObject {
     @Published var acceptingInput = false      // přijímač: uživatel povolil přijímání vstupu
     @Published var receiverAccepting = false   // ovladač: přijímač hlásí, že přijímá
     @Published var isRemoteActive = false
+    @Published var hidState = HIDLinkState.off // ovladač: Bluetooth klávesnice a myš
     @Published var pairing: PairingUIState?
     @Published var pairingWindowOpen = false
     @Published var discovered: [DiscoveredReceiver] = []
@@ -69,7 +70,7 @@ final class AppModel: ObservableObject {
             identity = nil
             identityError = "Nelze vytvořit identitu zařízení: \(error.localizedDescription)"
         }
-        permissions = PermissionActions.snapshot(for: settings.role)
+        permissions = PermissionActions.snapshot(for: settings)
         startServices()
 
         observers.append(NotificationCenter.default.addObserver(
@@ -117,6 +118,7 @@ final class AppModel: ObservableObject {
         acceptingInput = false
         receiverAccepting = false
         isRemoteActive = false
+        hidState = .off
         sessionReady = false
         linkConnected = false
         pairing = nil
@@ -137,9 +139,28 @@ final class AppModel: ObservableObject {
         store.save(settings)
         connectionText = "Neaktivní"
         // Nová role = nový výčet oprávnění; dotazy pro starou roli se už neprovádějí.
-        permissions = PermissionActions.snapshot(for: role)
+        permissions = PermissionActions.snapshot(for: settings)
         startServices()
     }
+
+    /// Přijímač: přepnout způsob přehrávání vstupu. Přijímání se tím vypne a zapíná ho znovu uživatel.
+    func setInputMode(_ mode: ReceiverInputMode) {
+        guard mode != settings.inputMode else { return }
+        stopServices()
+        settings.inputMode = mode
+        store.save(settings)
+        permissions = PermissionActions.snapshot(for: settings)
+        startServices()
+        lastMessage = "Způsob ovládání změněn. Zapněte znovu „Přijímat vstup z ovladače“."
+    }
+
+    func setPointerSpeed(_ speed: Double) {
+        settings.hidPointerSpeed = speed
+        store.save(settings)
+        controller?.updateHIDPointerSpeed(settings.hidPointerSpeed)
+    }
+
+    func retryHID() { controller?.retryHID() }
 
     // MARK: Akce uživatele
 
@@ -202,7 +223,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshPermissions() {
-        let p = PermissionActions.snapshot(for: settings.role)
+        let p = PermissionActions.snapshot(for: settings)
         if p != permissions { permissions = p }
         // Odebrané oprávnění = okamžitě vypnout aktivní režim (žádné falešné „připraveno“).
         switch settings.role {
@@ -272,6 +293,15 @@ final class AppModel: ObservableObject {
             store.save(settings)
         case .receiverAccepting(let a): receiverAccepting = a
         case .remoteActive(let r): isRemoteActive = r
+        case .hid(let s): hidState = s
+        case let .peerUsesHID(on, key):
+            guard settings.isTrusted(key) else { break }
+            settings.setUsesHID(on, peer: key)
+            store.save(settings)
+        case .hidBound(let b):
+            guard settings.isTrusted(b.peerKey) else { break }
+            settings.setBinding(b)
+            store.save(settings)
         case .captureFailed:
             sharingEnabled = false
             lastMessage = "Zachytávání vstupu nelze spustit – udělte oprávnění Zpřístupnění a Sledování vstupu."

@@ -21,10 +21,10 @@ public enum PermissionKind: String, CaseIterable, Sendable {
 /// Jediný zdroj pravdy o tom, co která role potřebuje. Přijímač nikdy nezjišťuje ani nežádá
 /// Zpřístupnění ani Sledování vstupu – jen odesílání událostí (a Bluetooth).
 public enum PermissionRequirements {
-    public static func required(for role: DeviceRole) -> [PermissionKind] {
+    public static func required(for role: DeviceRole, inputMode: ReceiverInputMode = .events) -> [PermissionKind] {
         switch role {
         case .controller: return [.accessibility, .inputMonitoring]
-        case .receiver: return [.postEvents]
+        case .receiver: return inputMode == .events ? [.postEvents] : [] // HID: stačí Bluetooth
         }
     }
 
@@ -46,9 +46,11 @@ public protocol PermissionProbe {
 public struct PermissionSnapshot: Equatable, Sendable {
     public let role: DeviceRole
     public let granted: [PermissionKind: Bool]
+    public let inputMode: ReceiverInputMode
 
-    public init(role: DeviceRole, granted: [PermissionKind: Bool]) {
+    public init(role: DeviceRole, granted: [PermissionKind: Bool], inputMode: ReceiverInputMode = .events) {
         self.role = role
+        self.inputMode = inputMode
         self.granted = granted
     }
 
@@ -57,19 +59,19 @@ public struct PermissionSnapshot: Equatable, Sendable {
         PermissionSnapshot(role: role, granted: [:])
     }
 
-    public static func read(role: DeviceRole, probe: PermissionProbe) -> PermissionSnapshot {
+    public static func read(role: DeviceRole, inputMode: ReceiverInputMode = .events, probe: PermissionProbe) -> PermissionSnapshot {
         var g: [PermissionKind: Bool] = [:]
-        for kind in PermissionRequirements.required(for: role) {
+        for kind in PermissionRequirements.required(for: role, inputMode: inputMode) {
             switch kind {
             case .accessibility: g[kind] = probe.accessibilityForAllApps()
             case .inputMonitoring: g[kind] = probe.listenEventAccess()
             case .postEvents: g[kind] = probe.postEventAccess()
             }
         }
-        return PermissionSnapshot(role: role, granted: g)
+        return PermissionSnapshot(role: role, granted: g, inputMode: inputMode)
     }
 
-    public var required: [PermissionKind] { PermissionRequirements.required(for: role) }
+    public var required: [PermissionKind] { PermissionRequirements.required(for: role, inputMode: inputMode) }
 
     /// Nezjištěné oprávnění se počítá jako chybějící.
     public func isGranted(_ kind: PermissionKind) -> Bool { granted[kind] == true }

@@ -2,11 +2,13 @@
 
 # MacBridge – sdílení klávesnice a myši mezi dvěma Macy přes Bluetooth LE
 
-**[Stáhnout MacBridge v0.1.3 pro Intel a Apple Silicon](https://github.com/OndrejAdamec/MacBridge/releases/download/v0.1.3/MacBridge-v0.1.3.zip)**
+**[Stáhnout nejnovější MacBridge pro Intel a Apple Silicon](https://github.com/OndrejAdamec/MacBridge/releases/latest)**
 
 [Soukromí](PRIVACY.md) · [Bezpečnost](SECURITY.md) · [Licence MIT](LICENSE) · [Licence Sparkle](Resources/Sparkle-LICENSE.txt)
 
 Vyžaduje macOS 14 nebo novější. Aplikace má vlastní podpis a není notarizovaná. Po aktualizaci může být potřeba znovu udělit oprávnění.
+
+**Novinky v 0.1.4** – Kurzor už po stisku šipek a F‑kláves neuvízne na přijímači. Mrtvé Bluetooth spojení se samo obnoví a navazování má časový limit. Klávesa držená při přechodu hranou se nezačne psát na druhém Macu. Neověřené zařízení neblokuje přijímač. Tlačítko „Požádat“ na macOS 27.3+ otevře správný panel a aplikace ukáže postup. Aktualizujte oba Macy.
 
 **Novinky v 0.1.3** – Přijímač kontroluje pouze odesílání událostí a Bluetooth. Při ztrátě potřebného oprávnění se sdílení nebo přijímání vypne. Rozsah oprávnění pro odesílání událostí určuje macOS. Z verze 0.1.2 použijte **Zkontrolovat aktualizace…**, z 0.1.1 nainstalujte nový ZIP ručně.
 
@@ -114,7 +116,7 @@ Skript spustí testy, sestaví release pro **arm64 + x86_64**, ověří, že bin
 složí `dist/MacBridge.app`, vloží do ní `Sparkle.framework` (ověří, že je univerzální a má platný
 podpis), upraví rpath, zkontroluje připnutý veřejný klíč a kanál v Info.plist (jinak skončí chybou),
 podepíše aplikaci, ověří ji `codesign --verify --deep --strict` a vytvoří `dist/MacBridge.zip`
-pro přenos na druhý Mac. Výchozí verze je 0.1.3 (`VERSION=… scripts/build-app.sh` ji změní).
+pro přenos na druhý Mac. Výchozí verze je 0.1.4 (`VERSION=… scripts/build-app.sh` ji změní).
 
 Sparkle **2.10.1** je připnutý v `Package.swift` jako binární balíček SwiftPM (URL + kontrolní
 součet SHA‑256); při prvním sestavení se stáhne z GitHubu projektu Sparkle.
@@ -190,7 +192,7 @@ nalezená verze a volby (UserDefaults `MacBridge.updates.v1`).
 
 ### Vydání nové verze (správce)
 
-1. Zvyšte verzi: `VERSION=0.1.4 scripts/build-app.sh` (nebo upravte výchozí hodnotu ve skriptu).
+1. Zvyšte verzi: `VERSION=0.1.5 scripts/build-app.sh` (nebo upravte výchozí hodnotu ve skriptu).
 2. `scripts/sign-release.sh` – vytvoří `dist/release/MacBridge-vX.Y.Z.zip` a `dist/release/appcast.xml`,
    oba podepíše klíčem EdDSA z Klíčenky (účet `MacBridge-OndrejAdamec-updates`) a podpisy ověří.
    Nic nepublikuje. Pokud klíč v Klíčence není nebo neodpovídá připnutému klíči, skončí chybou.
@@ -218,7 +220,7 @@ Před zveřejněním spusťte `python3 scripts/check-release.py dist/release/*.z
    - **Přijímač:** jen *odesílání událostí* (ovládání tohoto Macu) a Bluetooth. Přijímač se na
      Zpřístupnění ani Sledování vstupu neptá, ani je nekontroluje – v Nastavení → Oprávnění má
      jediný řádek. „Požádat“ zavolá pouze systémový dotaz `CGRequestPostEventAccess`,
-     „Otevřít Nastavení“ otevře Soukromí a zabezpečení.
+     „Otevřít Nastavení“ otevře Soukromí a zabezpečení (postup pro macOS 27.3+ je níže).
    - Plný přístup k disku (Full Disk Access) MacBridge nepotřebuje.
    - Po udělení případně MacBridge ukončete a spusťte znovu.
    - Když oprávnění později odeberete, MacBridge do ~2 s vypne přijímání (přijímač) nebo sdílení
@@ -231,8 +233,10 @@ Override** (viz [support.apple.com/149699](https://support.apple.com/en-us/14969
 [oznámení pro vývojáře](https://developer.apple.com/news/?id=oqng0zjk)). U některých aplikací
 systém nabízí povolit ovládání jen **vybraných aplikací** a volbu „Ptát se vždy / Kdykoliv“.
 
-- Kam macOS zařadí dotaz přijímače na odesílání událostí, určuje systém; Apple to pro
-  syntetické události nedokumentuje. MacBridge proto vede jen do Soukromí a zabezpečení.
+- macOS na žádost o odesílání událostí **neukáže žádné okno** a aplikaci sám do seznamu nepřidá.
+  „Požádat“ proto otevře **System & App Protection Override**: klikněte na **+**, přidejte MacBridge
+  (může být pod „Recently Requested“), zvolte **Override System Protections** a MacBridge restartujte.
+  Je to velmi široké oprávnění – udělte ho, jen pokud dané kopii aplikace důvěřujete.
 - Omezené povolení pro vybrané aplikace **nemusí** stačit pro globální přehrávání kláves a myši
   (CGEvent). MacBridge to nezaručuje: rozhoduje výsledek systémové kontroly
   `CGPreflightPostEventAccess` – dokud je záporný, přijímání nejde zapnout.
@@ -297,7 +301,12 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 - [ ] Po návratu hranou se lokální kurzor hýbe normálně (je znovu připojen k myši) a ikona v menu ukazuje lokální režim.
 - [ ] Držte na přijímači klávesu (např. „a“) a vraťte se hranou → přijímač ji okamžitě uvolní (žádný autorepeat).
 
+- [ ] Na přijímači stiskněte šipku nebo F‑klávesu a hned přejeďte zpět → kurzor se vrátí bez dalšího stisku.
+- [ ] Držte na ovladači písmeno a přejeďte na přijímač → na přijímači se nic nepíše.
+
 **D. Bezpečnost a failback**
+- [ ] Ukončete a znovu spusťte MacBridge na přijímači → ovladač se do ~20 s sám připojí a ověří.
+- [ ] Uspěte a probuďte přijímač → spojení se samo obnoví.
 - [ ] ⌃⌥⌘ Esc během ovládání přijímače → okamžitě lokální kurzor, sdílení vypnuto.
 - [ ] Držte klávesu na přijímači a ukončete MacBridge na ovladači → do ~1 s přijímač klávesu uvolní (žádný nekonečný autorepeat).
 - [ ] Vypněte Bluetooth na přijímači během ovládání → ovladač se do ~1,5 s vrátí na lokální vstup.
@@ -351,7 +360,7 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 
 ## Testy
 
-`swift test` (swift-testing, 82 testů v 16 sadách):
+`swift test` (swift-testing, 95 testů v 18 sadách):
 
 - oprávnění podle role: přijímač se ptá jen na odesílání událostí (nahrávací náhrada ověřuje,
   že nevolá AX ani Sledování vstupu), Zpřístupnění samo přijímač „nepřipraví“, žádosti jen pro

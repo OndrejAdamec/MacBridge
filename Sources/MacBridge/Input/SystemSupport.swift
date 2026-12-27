@@ -55,14 +55,23 @@ enum PermissionActions {
         case .postEvents:
             _ = CGRequestPostEventAccess()
         }
+        // Od macOS 27.3 systém u těchto oprávnění neukáže žádné okno, jen žádost zaznamená
+        // („Recently Requested“ pod tlačítkem +). Bez otevření panelu by tlačítko zdánlivě nic nedělalo.
+        if usesProtectionOverride, kind != .inputMonitoring { open(pane(for: kind)) }
+    }
+
+    /// Od macOS 27.3 se ovládání celého Macu povoluje v „System & App Protection Override“.
+    static var usesProtectionOverride: Bool {
+        if #available(macOS 27.3, *) { return true }
+        return false
     }
 
     enum Pane: String {
+        /// Od macOS 27.3 vede tento odkaz na „System & App Protection Override“.
         case accessibility = "Privacy_Accessibility"
         case inputMonitoring = "Privacy_ListenEvent"
         case bluetooth = "Privacy_Bluetooth"
-        /// Kořen Soukromí a zabezpečení. Umístění oprávnění k odesílání událostí se liší podle verze
-        /// macOS (od 27.3 bývá v „System & App Protection Override“), proto přijímač nevede na Zpřístupnění.
+        /// Kořen Soukromí a zabezpečení (přijímač na macOS starším než 27.3).
         case privacy = ""
     }
 
@@ -70,13 +79,16 @@ enum PermissionActions {
         switch kind {
         case .accessibility: return .accessibility
         case .inputMonitoring: return .inputMonitoring
-        case .postEvents: return .privacy
+        case .postEvents: return usesProtectionOverride ? .accessibility : .privacy
         }
     }
 
     static func open(_ pane: Pane) {
-        let base = "x-apple.systempreferences:com.apple.preference.security"
-        let string = pane.rawValue.isEmpty ? base : "\(base)?\(pane.rawValue)"
-        if let url = URL(string: string) { NSWorkspace.shared.open(url) }
+        // Nové ID panelu první, starší jako záloha.
+        for id in ["com.apple.settings.PrivacySecurity.extension", "com.apple.preference.security"] {
+            let base = "x-apple.systempreferences:\(id)"
+            let string = pane.rawValue.isEmpty ? base : "\(base)?\(pane.rawValue)"
+            if let url = URL(string: string), NSWorkspace.shared.open(url) { return }
+        }
     }
 }

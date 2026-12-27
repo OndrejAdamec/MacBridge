@@ -143,9 +143,11 @@ struct PermissionsTab: View {
                 row("Bluetooth", detail: "Přímé spojení obou Maců. Systém se zeptá při prvním použití.",
                     ok: model.bluetooth == .ready, request: nil, pane: .bluetooth)
             }
-            Section("macOS 27.3 a novější") {
-                Text(model.role == .controller ? controllerNote : receiverNote)
-                    .font(.caption).foregroundStyle(.secondary)
+            if PermissionActions.usesProtectionOverride {
+                Section("Jak povolit na tomto Macu") {
+                    Text(overrideSteps)
+                    Text(overrideNote).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section {
                 Button("Znovu zkontrolovat") { model.refreshPermissions() }
@@ -165,12 +167,17 @@ struct PermissionsTab: View {
         }
     }
 
-    private var receiverNote: String {
-        "Od macOS 27.3 Apple rozdělil dřívější oprávnění na „Zpřístupnění“ a „System & App Protection Override“ (přepsání ochrany systému a aplikací). „Požádat“ vyvolá jen systémový dotaz na odesílání událostí; kam ho macOS zařadí, určuje systém. Nabídne‑li systém výběr konkrétních aplikací, nemusí takové omezené povolení stačit pro globální přehrávání vstupu – MacBridge pak zůstane neaktivní a ukáže chybějící oprávnění. Volbu „Ptát se vždy“ nedoporučujeme, dotaz by přerušoval ovládání. Udělujte jen to, co odpovídá vašemu záměru; MacBridge nic neobchází."
+    private var overrideSteps: String {
+        """
+        1. Klikněte na „Požádat“. Otevře se System & App Protection Override (samostatné okno s dotazem macOS neukáže).
+        2. Klikněte na + a přidejte MacBridge (může být pod „Recently Requested“).
+        3. Zvolte „Override System Protections“.
+        4. Ukončete MacBridge a znovu ho spusťte.
+        """
     }
 
-    private var controllerNote: String {
-        "Od macOS 27.3 může být Zpřístupnění povoleno jen pro vybrané aplikace. Ovladač proto kontroluje přístup ke všem aplikacím; omezené povolení se zobrazí jako chybějící. Podle verze systému se tato volba může nacházet pod „System & App Protection Override“. MacBridge nic neobchází a nezaručuje, že omezené povolení bude stačit."
+    private var overrideNote: String {
+        "Je to velmi široké oprávnění: aplikace s ním může ovládat celý Mac. Udělte ho, jen pokud této kopii MacBridge důvěřujete. Volba „Choose Apps“ pro ovládání celého Macu nestačí."
     }
 
     private func row(_ title: String, detail: String, ok: Bool, request: (() -> Void)?, pane: PermissionActions.Pane) -> some View {

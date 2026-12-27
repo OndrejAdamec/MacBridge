@@ -51,6 +51,8 @@ final class ControllerService {
     private var pendingMove: SecureMessage?
 
     private var pairingTarget: UUID?
+    /// Opakování připojení, dokud samotné párování nezačalo.
+    private var pairingRetry: PairingConnectRetry?
     private var ignored: [UUID: Date] = [:]
     private var sharing = false
     private var receiverAccepting = false
@@ -77,6 +79,7 @@ final class ControllerService {
         }
         central.onReady = { [weak self] id in self?.linkReady(id) }
         central.onDisconnected = { [weak self] id in self?.linkLost(id) }
+        central.onConnectTimeout = { [weak self] id in self?.connectTimedOut(id) }
         central.onPacket = { [weak self] packet in self?.receive(packet) }
         central.onOverflow = { [weak self] in self?.linkOverflow() }
     }
@@ -105,7 +108,14 @@ final class ControllerService {
 
     func pair(with id: UUID) {
         queue.async {
+            // Přechod na jiný přijímač: stará relace nesmí přežít na novém spojení.
+            if self.central.connectedID != id, self.central.isConnected {
+                self.perform(self.engine.disconnected())
+                self.updateCaptureGeometry()
+                self.emit(.session(ready: false, peerKey: nil))
+            }
             self.pairingTarget = id
+            self.pairingRetry = PairingConnectRetry(now: now())
             self.ignored[id] = nil
             if self.central.connectedID == id, !self.engine.hasSession {
                 self.perform(self.engine.beginPairing(now: now()))
@@ -251,15 +261,40 @@ final class ControllerService {
         emit(.message("Spojení bylo kvůli přetížení ukončeno a naváže se znovu."))
     }
 
+    private func connectTimedOut(_ id: UUID) {
+        emit(.message("Přijímač se nepodařilo připojit včas – hledám ho znovu."))
+    }
+
     private func linkLost(_ id: UUID?) {
         reassembler.reset()
         moveLock.withLock { pendingMove = nil }
         receiverAccepting = false
         perform(engine.disconnected())
+        // Spojení skončilo dřív, než párování začalo (rozběhnuté párování už ukončil engine):
+        // zkusit to ještě jednou či dvakrát, pak skončit i v UI.
+        if let id, pairingTarget == id {
+            if pairingRetry?.shouldRetryAfterFailure(now: now()) == true {
+                emit(.message("Připojení se nepovedlo – zkouším to znovu."))
+            } else {
+                giveUpPairingConnect()
+            }
+        }
         updateCaptureGeometry()
         emit(.session(ready: false, peerKey: nil))
         emit(.connection(text: "Odpojeno – hledám přijímač…", connected: false))
-        central.scan()
+        central.rescan(forgetting: id)
+    }
+
+    private func giveUpPairingConnect() {
+        pairingTarget = nil
+        pairingRetry = nil
+        emit(.pairingAborted("Přijímač se nepodařilo připojit."))
+    }
+
+    /// Po neúspěchu se čeká, až se přijímač znovu ohlásí. Když se neozve, párování skončí.
+    private func checkPairingConnectLimit() {
+        guard pairingTarget != nil, !central.isConnected, pairingRetry?.isExpired(now: now()) == true else { return }
+        giveUpPairingConnect()
     }
 
     private func receive(_ packet: Data) {
@@ -269,6 +304,8 @@ final class ControllerService {
 
     private func tick() {
         central.checkStall()
+        central.checkConnectTimeout()
+        checkPairingConnectLimit()
         perform(engine.tick(now: now(), isRemote: capture?.isRemote ?? false))
         capture?.checkHealth()
         maybeConnect()
@@ -297,6 +334,9 @@ final class ControllerService {
             case .trust(let peer):
                 trust.insert(peer.publicKey)
                 emit(.trust(peer))
+                // Důvěra je uložená, párování skončilo – případný výpadek relace už ho nesmí hlásit jako nedokončené.
+                pairingTarget = nil
+                emit(.pairingFinished)
             case .peerConfirmedPairing:
                 emit(.peerConfirmedPairing)
             case .pairingAborted(let reason):
@@ -308,7 +348,6 @@ final class ControllerService {
                     self.central.disconnect()
                 }
             case .sessionEstablished(let key):
-                if pairingTarget != nil { pairingTarget = nil; emit(.pairingFinished) }
                 emit(.session(ready: true, peerKey: key))
                 emit(.connection(text: "Spojeno a ověřeno", connected: true))
                 updateCaptureGeometry()
@@ -326,6 +365,9 @@ final class ControllerService {
                 if let id = central.connectedID { ignored[id] = Date().addingTimeInterval(60) }
                 central.disconnect()
                 emit(.message(reason))
+            case .reconnect(let reason):
+                emit(.message(reason))
+                central.dropConnection()
             case .info(let text):
                 emit(.message(text))
             }
@@ -366,6 +408,7 @@ final class ReceiverService {
         peripheral.onAvailability = { emitMain(.bluetooth($0)) }
         peripheral.onConnected = { [weak self] in
             self?.reassembler.reset()
+            self?.engine.connected(now: now())
             emitMain(.connection(text: "Ovladač připojen – ověřuji", connected: true))
         }
         peripheral.onDisconnected = { [weak self] in
@@ -482,6 +525,9 @@ final class ReceiverService {
                 emit(.connection(text: "Spojeno a ověřeno", connected: true))
             case .disconnect(let reason):
                 peripheral.dropActiveCentral(ignoreFor: 60)
+                emit(.message(reason))
+            case .reconnect(let reason):
+                peripheral.dropActiveCentral(ignoreFor: 5)
                 emit(.message(reason))
             case .info(let text):
                 emit(.message(text))

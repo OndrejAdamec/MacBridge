@@ -154,6 +154,13 @@ final class InputCapture {
         }
 
         return lock.withLock { () -> Unmanaged<CGEvent>? in
+            if type == .keyDown || type == .keyUp {
+                let (pass, effects) = machine.key(UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
+                                                  down: type == .keyDown, flags: event.flags.rawValue,
+                                                  autorepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
+                apply(effects)
+                return pass ? Unmanaged.passUnretained(event) : nil
+            }
             if !machine.isRemote {
                 guard type == .mouseMoved else { return Unmanaged.passUnretained(event) }
                 let delta = CGVector(dx: CGFloat(event.getIntegerValueField(.mouseEventDeltaX)),
@@ -165,7 +172,7 @@ final class InputCapture {
                 return pass ? Unmanaged.passUnretained(event) : nil
             }
             apply(remoteEffects(type: type, event: event))
-            return nil // v režimu přijímače se lokálně nic nedoručí
+            return nil // v režimu přijímače se lokálně nedoručí nic (výjimka: uvolnění kláves výše)
         }
     }
 
@@ -188,10 +195,6 @@ final class InputCapture {
                 continuous: event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0,
                 phase: UInt8(clamping: event.getIntegerValueField(.scrollWheelEventScrollPhase)),
                 momentumPhase: UInt8(clamping: event.getIntegerValueField(.scrollWheelEventMomentumPhase))))
-        case .keyDown, .keyUp:
-            return machine.remoteInput(.key(keyCode: UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
-                                            down: type == .keyDown, flags: event.flags.rawValue,
-                                            autorepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0))
         case .flagsChanged:
             return machine.remoteInput(.flagsChanged(keyCode: UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
                                                      flags: event.flags.rawValue))

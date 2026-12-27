@@ -28,6 +28,10 @@ public struct CaptureStateMachine {
     public private(set) var remoteButtons: Set<MouseButtonNumber> = []
     /// Poslední známé modifikátory během ovládání přijímače.
     public private(set) var remoteFlags: UInt64 = 0
+    /// Klávesy stisknuté až během ovládání přijímače.
+    public private(set) var remoteKeys: Set<UInt16> = []
+    /// Klávesy držené při návratu – přijímač je už uvolnil, jejich autorepeat se nesmí psát lokálně.
+    private var keysHeldOnReturn: Set<UInt16> = []
 
     public init(local: CGRect, remote: CGRect, placement: Placement) {
         router = EdgeRouter(local: local, remote: remote, placement: placement)
@@ -55,6 +59,8 @@ public struct CaptureStateMachine {
         isRemote = true
         remoteButtons = []
         remoteFlags = 0
+        remoteKeys = []
+        keysHeldOnReturn = []
         return (false, [.detachCursor(park: park),
                         .send(.enter(x: Float(rp.x), y: Float(rp.y))),
                         .modeChanged(remote: true, reason: nil)])
@@ -82,11 +88,30 @@ public struct CaptureStateMachine {
         return [.send(.mouseButton(button: button, down: down, clickState: max(clickState, 1), x: Float(p.x), y: Float(p.y)))]
     }
 
+    /// Klávesa v kterémkoli režimu. Klávesa stisknutá před přechodem patří Macu, na kterém stisk začal:
+    /// na druhém se neopakuje a její uvolnění se doručí tam, kde byla stisknuta.
+    public mutating func key(_ keyCode: UInt16, down: Bool, flags: UInt64,
+                             autorepeat: Bool) -> (passThrough: Bool, effects: [Effect]) {
+        guard isRemote else {
+            if down && autorepeat { return (!keysHeldOnReturn.contains(keyCode), []) }
+            let releasedByReceiver = keysHeldOnReturn.remove(keyCode) != nil
+            return (down || !releasedByReceiver, [])
+        }
+        if down {
+            if autorepeat && !remoteKeys.contains(keyCode) { return (false, []) }
+            remoteKeys.insert(keyCode)
+        } else if remoteKeys.remove(keyCode) == nil {
+            return (true, [])
+        }
+        return (false, remoteInput(.key(keyCode: keyCode, down: down, flags: flags, autorepeat: autorepeat)))
+    }
+
     /// Klávesy, modifikátory a scroll během ovládání přijímače.
     public mutating func remoteInput(_ message: SecureMessage) -> [Effect] {
         guard isRemote else { return [] }
         switch message {
-        case let .key(_, _, flags, _), let .flagsChanged(_, flags): remoteFlags = flags
+        case let .key(_, _, flags, _): remoteFlags = ModifierBits.heldAfterKey(flags: flags, previous: remoteFlags)
+        case let .flagsChanged(_, flags): remoteFlags = flags
         default: break
         }
         return [.send(message)]
@@ -99,6 +124,8 @@ public struct CaptureStateMachine {
         router.forceLocal()
         remoteButtons = []
         remoteFlags = 0
+        keysHeldOnReturn = remoteKeys
+        remoteKeys = []
         return [.send(.leave), .attachCursor(warpTo: warpTo), .modeChanged(remote: false, reason: reason)]
     }
 }

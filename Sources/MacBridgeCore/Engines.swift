@@ -23,6 +23,8 @@ public enum EngineOutput: Equatable {
     case failback(reason: String)
     /// Ukončit spojení (např. nedůvěryhodný protějšek).
     case disconnect(reason: String)
+    /// Spojení se odmlčelo – zrušit ho a hned navázat znovu (protějšek zůstává důvěryhodný).
+    case reconnect(reason: String)
     case info(String)
 }
 
@@ -49,6 +51,8 @@ public final class ReceiverEngine {
     private var held = HeldInputState()
     private var pointer: (x: Float, y: Float) = (0, 0)
     private var display: SecureMessage?
+    /// Poslední okamžik, kdy připojené zařízení mělo důvod držet místo (připojení, párování, ověřená zpráva).
+    private var linkActiveAt: TimeInterval?
 
     /// Uživatel povolil přijímání vstupu (a aplikace má oprávnění).
     public private(set) var accepting = false
@@ -64,6 +68,9 @@ public final class ReceiverEngine {
     public var isPairingWindowOpen: Bool { pairingUntil != nil }
     public var isPairingInProgress: Bool { responder != nil }
     public var heldState: HeldInputState { held }
+
+    /// Ovladač se připojil (BLE). Od této chvíle běží lhůta na ověření.
+    public func connected(now: TimeInterval) { linkActiveAt = now }
 
     public func openPairingWindow(now: TimeInterval) {
         pairingUntil = now + SafetyTimings.pairingWindow
@@ -159,6 +166,8 @@ public final class ReceiverEngine {
                 let released = releaseAll()
                 channel = ch
                 watchdog.reset()
+                // Ověřený ovladač začíná znovu – lhůta ze staré relace ho nesmí odpojit před zprávou hello.
+                if linkActiveAt != nil { linkActiveAt = now }
                 return released + [.send(reply)]
             } catch {
                 return [.send(.sessionReject(reason: "Ovladač není spárovaný s tímto Macem.")),
@@ -167,6 +176,7 @@ public final class ReceiverEngine {
         case let .secure(counter, sealed):
             guard let channel, let msg = try? channel.open(counter: counter, sealed: sealed) else { return [] }
             watchdog.noteActivity(at: now)
+            if linkActiveAt != nil { linkActiveAt = now }
             return handleSecure(msg, peer: channel.peerIdentityKey)
         case .pairResponse, .sessionAccept, .sessionReject:
             return []
@@ -207,6 +217,15 @@ public final class ReceiverEngine {
             out += releaseAll()
             out.append(.info("Spojení se odmlčelo – držené klávesy uvolněny."))
         }
+        // Přijímač obsluhuje jediného ovladače, takže neověřené nebo mrtvé spojení nesmí místo blokovat.
+        if let since = linkActiveAt {
+            if responder != nil {
+                linkActiveAt = now
+            } else if now - since > (hasSession ? SafetyTimings.silentSession : SafetyTimings.unauthenticatedLink) {
+                linkActiveAt = nil
+                out.append(.reconnect(reason: "Připojené zařízení se neověřilo nebo neodpovídá – uvolňuji místo."))
+            }
+        }
         return out
     }
 
@@ -215,6 +234,7 @@ public final class ReceiverEngine {
         var out = releaseAll()
         if responder != nil { out += abortPairing("Spojení přerušeno během párování.", notifyPeer: false) }
         channel = nil
+        linkActiveAt = nil
         watchdog.reset()
         return out
     }
@@ -246,6 +266,10 @@ public final class ControllerEngine {
     private var watchdog = LinkWatchdog(timeout: SafetyTimings.controllerFailback)
     private var lastHeartbeatSent: TimeInterval = 0
     private var heartbeatSeq: UInt32 = 0
+    /// Čas prvního heartbeatu, na který zatím nic nepřišlo.
+    private var unansweredSince: TimeInterval?
+    /// Odkdy se čeká na odpověď na zahájení relace (nastavuje `tick`).
+    private var handshakeSince: TimeInterval?
 
     public init(identity: DeviceIdentity, name: String, isTrusted: @escaping (Data) -> Bool) {
         self.identity = identity
@@ -298,6 +322,7 @@ public final class ControllerEngine {
     public func beginSession() -> [EngineOutput] {
         let s = SessionInitiator(identity: identity, isTrusted: isTrusted)
         sessionInitiator = s
+        handshakeSince = nil
         guard let m = try? s.start() else { return [] }
         return [.send(m)]
     }
@@ -326,6 +351,7 @@ public final class ControllerEngine {
                 let ch = try s.handle(accept: accept)
                 channel = ch
                 watchdog.noteActivity(at: now)
+                unansweredSince = nil
                 var out: [EngineOutput] = []
                 if let hello = try? ch.seal(.hello) { out.append(.send(hello)) }
                 out.append(.sessionEstablished(peerKey: ch.peerIdentityKey))
@@ -339,6 +365,7 @@ public final class ControllerEngine {
         case let .secure(counter, sealed):
             guard let channel, let msg = try? channel.open(counter: counter, sealed: sealed) else { return [] }
             watchdog.noteActivity(at: now)
+            unansweredSince = nil
             switch msg {
             case let .displayInfo(x, y, w, h, name): return [.remoteDisplay(x: x, y: y, width: w, height: h, name: name)]
             case .receiverState(let accepting): return [.receiverAccepting(accepting)]
@@ -361,6 +388,13 @@ public final class ControllerEngine {
         if initiator != nil, now > pairingDeadline {
             out += abortPairing("Párování vypršelo.", notifyPeer: true)
         }
+        if sessionInitiator != nil {
+            let since = handshakeSince ?? now
+            handshakeSince = since
+            if now - since > SafetyTimings.sessionHandshake {
+                return out + dropDeadLink("Přijímač neodpověděl na ověření – zkouším to znovu.", isRemote: isRemote)
+            }
+        }
         guard channel != nil else {
             return out + (isRemote ? [.failback(reason: "Spojení není navázáno.")] : [])
         }
@@ -368,6 +402,11 @@ public final class ControllerEngine {
             lastHeartbeatSent = now
             heartbeatSeq &+= 1
             out += send(.heartbeat(seq: heartbeatSeq))
+            if unansweredSince == nil { unansweredSince = now }
+        }
+        // Platí i v lokálním režimu: jinak by mrtvé spojení zůstalo „ověřené“ a nikdy by se neobnovilo.
+        if let since = unansweredSince, now - since > SafetyTimings.controllerReconnect {
+            return out + dropDeadLink("Přijímač neodpovídá – navazuji spojení znovu.", isRemote: isRemote)
         }
         if isRemote, watchdog.isExpired(at: now) {
             out.append(.failback(reason: "Přijímač neodpovídá."))
@@ -375,11 +414,22 @@ public final class ControllerEngine {
         return out
     }
 
-    public func disconnected() -> [EngineOutput] {
-        let aborted = abortPairing("Spojení přerušeno během párování.", notifyPeer: false)
+    private func dropDeadLink(_ reason: String, isRemote: Bool) -> [EngineOutput] {
+        clearSession()
+        return (isRemote ? [.failback(reason: reason)] : []) + [.reconnect(reason: reason)]
+    }
+
+    private func clearSession() {
         channel = nil
         sessionInitiator = nil
+        handshakeSince = nil
+        unansweredSince = nil
         watchdog.reset()
+    }
+
+    public func disconnected() -> [EngineOutput] {
+        let aborted = abortPairing("Spojení přerušeno během párování.", notifyPeer: false)
+        clearSession()
         return aborted + [.failback(reason: "Bluetooth spojení přerušeno.")]
     }
 }

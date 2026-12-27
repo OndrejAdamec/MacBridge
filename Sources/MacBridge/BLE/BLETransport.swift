@@ -194,12 +194,15 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
     private var rxChar: CBCharacteristic?
     private var outbox = BoundedOutbox(capacity: 256, maxAge: 1.0)
     private var ready = false
+    private var connectStarted: TimeInterval = 0
 
     var onAvailability: ((BluetoothAvailability) -> Void)?
     var onDiscovered: (([DiscoveredReceiver]) -> Void)?
     /// Charakteristiky nalezeny a notifikace zapnuty – lze posílat.
     var onReady: ((UUID) -> Void)?
     var onDisconnected: ((UUID?) -> Void)?
+    /// Spojení se nepodařilo navázat včas. Volá se před `onDisconnected`.
+    var onConnectTimeout: ((UUID) -> Void)?
     var onPacket: ((Data) -> Void)?
     /// Fronta přeplněná nebo zaseknutá – spojení se ruší (fail closed).
     var onOverflow: (() -> Void)?
@@ -235,11 +238,28 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
         manager.scanForPeripherals(withServices: [BLEIDs.service], options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
     }
 
+    /// Zapomenout zařízení a hledat znovu od začátku. Po restartu přijímače nebo změně jeho BLE adresy
+    /// už staré ID nemusí existovat; živý přijímač se při novém hledání ohlásí znovu.
+    func rescan(forgetting id: UUID?) {
+        if let id {
+            peripherals[id] = nil
+            discovered[id] = nil
+            publishDiscovered()
+        }
+        if manager?.isScanning == true { manager.stopScan() }
+        scan()
+    }
+
+    private func publishDiscovered() {
+        onDiscovered?(Array(discovered.values).sorted { $0.name < $1.name })
+    }
+
     func connect(_ id: UUID) {
         guard let manager, manager.state == .poweredOn, let p = peripherals[id] else { return }
         if let c = connected, c.identifier != id { manager.cancelPeripheralConnection(c) }
         connected = p
         ready = false
+        connectStarted = uptime()
         outbox.clear()
         p.delegate = self
         manager.connect(p, options: nil)
@@ -247,7 +267,26 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
 
     func disconnect() {
         guard let c = connected else { return }
+        // U nenavázaného spojení nemusí přijít didDisconnect, proto uklidit hned.
+        if c.state == .connected { manager?.cancelPeripheralConnection(c) } else { dropConnection() }
+    }
+
+    /// Zruší spojení a uklidí okamžitě, bez čekání na odpověď systému.
+    func dropConnection() {
+        guard let c = connected else { return }
+        connected = nil
+        rxChar = nil
+        ready = false
+        outbox.clear()
         manager?.cancelPeripheralConnection(c)
+        onDisconnected?(c.identifier)
+    }
+
+    /// Hlídá, aby navazování spojení neviselo donekonečna (volat periodicky).
+    func checkConnectTimeout() {
+        guard let c = connected, !ready, uptime() - connectStarted > SafetyTimings.connectTimeout else { return }
+        onConnectTimeout?(c.identifier)
+        dropConnection()
     }
 
     func send(_ packets: [Data]) {
@@ -266,7 +305,7 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
         outbox.clear()
         ready = false
         onOverflow?()
-        if let c = connected { manager?.cancelPeripheralConnection(c) }
+        dropConnection()
     }
 
     private func drain() {
@@ -283,9 +322,14 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
         onAvailability?(BluetoothAvailability(central.state))
         if central.state == .poweredOn {
             scan()
-        } else if connected != nil {
-            let id = connected?.identifier
+        } else {
+            // Po vypnutí Bluetooth jsou všechna nalezená zařízení neplatná.
+            peripherals = [:]
+            discovered = [:]
+            publishDiscovered()
+            guard let id = connected?.identifier else { return }
             connected = nil
+            rxChar = nil
             ready = false
             outbox.clear()
             onDisconnected?(id)
@@ -297,7 +341,7 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "Mac (MacBridge)"
         peripherals[peripheral.identifier] = peripheral
         discovered[peripheral.identifier] = DiscoveredReceiver(id: peripheral.identifier, name: name, rssi: RSSI.intValue)
-        onDiscovered?(Array(discovered.values).sorted { $0.name < $1.name })
+        publishDiscovered()
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -305,7 +349,10 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        if connected?.identifier == peripheral.identifier { connected = nil; ready = false; outbox.clear() }
+        guard connected?.identifier == peripheral.identifier else { return }
+        connected = nil
+        ready = false
+        outbox.clear()
         onDisconnected?(peripheral.identifier)
     }
 
@@ -320,7 +367,15 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
 
     // MARK: CBPeripheralDelegate
 
+    /// Přijímač ukončil nebo znovu spustil službu, ale BLE spojení mezi Macy mohlo zůstat.
+    func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        guard connected?.identifier == peripheral.identifier,
+              invalidatedServices.contains(where: { $0.uuid == BLEIDs.service }) else { return }
+        dropConnection()
+    }
+
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard connected?.identifier == peripheral.identifier else { return } // opožděná odpověď zrušeného spojení
         guard let service = peripheral.services?.first(where: { $0.uuid == BLEIDs.service }) else {
             manager.cancelPeripheralConnection(peripheral); return
         }
@@ -328,6 +383,7 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard connected?.identifier == peripheral.identifier else { return }
         guard let chars = service.characteristics,
               let rx = chars.first(where: { $0.uuid == BLEIDs.rx }),
               let tx = chars.first(where: { $0.uuid == BLEIDs.tx }) else {
@@ -338,16 +394,19 @@ final class ControllerCentral: NSObject, CBCentralManagerDelegate, CBPeripheralD
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard connected?.identifier == peripheral.identifier else { return }
         guard characteristic.uuid == BLEIDs.tx, characteristic.isNotifying, error == nil else {
             manager.cancelPeripheralConnection(peripheral); return
         }
         ready = true
+        manager.stopScan() // hledání za běhu ubírá spojení rádiový čas; po odpojení se obnoví
         onReady?(peripheral.identifier)
         drain()
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard characteristic.uuid == BLEIDs.tx, let value = characteristic.value else { return }
+        guard connected?.identifier == peripheral.identifier,
+              characteristic.uuid == BLEIDs.tx, let value = characteristic.value else { return }
         onPacket?(value)
     }
 

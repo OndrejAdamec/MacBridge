@@ -8,8 +8,16 @@ public enum ModifierBits {
     public static let option: UInt64 = 0x0008_0000
     public static let command: UInt64 = 0x0010_0000
     public static let function: UInt64 = 0x0080_0000
+    public static let numericPad: UInt64 = 0x0020_0000
     /// Modifikátory, které se při uvolnění musí „pustit“ (Caps Lock je přepínač, ten ne).
     public static let held: UInt64 = shift | control | option | command | function
+
+    /// Modifikátory, které zůstávají držené po události klávesy. Šipky, F‑klávesy, Home/End apod. nesou
+    /// příznak „fn“ (a „numerická klávesnice“) i při uvolnění, aniž by kdokoli klávesu fn držel.
+    /// Skutečný stav fn proto určuje jen `flagsChanged`.
+    public static func heldAfterKey(flags: UInt64, previous: UInt64) -> UInt64 {
+        (flags & ~(function | numericPad)) | (previous & function)
+    }
 }
 
 /// Sleduje, co je na přijímači právě „drženo“, aby šlo vše bezpečně uvolnit
@@ -28,7 +36,7 @@ public struct HeldInputState: Equatable, Sendable {
     public mutating func apply(_ message: SecureMessage) -> Bool {
         switch message {
         case let .key(keyCode, down, flags, _):
-            self.flags = flags
+            self.flags = ModifierBits.heldAfterKey(flags: flags, previous: self.flags)
             if down { keys.insert(keyCode); return true }
             return keys.remove(keyCode) != nil
         case let .mouseButton(button, down, _, _, _):
@@ -102,6 +110,36 @@ public enum SafetyTimings {
     public static let controllerFailback: TimeInterval = 1.5
     /// Přijímač uvolní držené klávesy, pokud nic nepřijde.
     public static let receiverRelease: TimeInterval = 1.0
+    /// Ovladač zruší a znovu naváže spojení, když heartbeat zůstane takto dlouho bez odpovědi.
+    public static let controllerReconnect: TimeInterval = 5
+    /// Ovladač zruší spojení, když přijímač neodpoví na zahájení relace.
+    public static let sessionHandshake: TimeInterval = 5
+    /// Navázání BLE spojení (včetně nalezení služby) nesmí trvat déle.
+    public static let connectTimeout: TimeInterval = 10
+    /// Přijímač uvolní místo zařízení, které se neověřilo ani nepáruje.
+    public static let unauthenticatedLink: TimeInterval = 10
+    /// Přijímač uvolní místo ovladači, jehož ověřená relace se odmlčela.
+    public static let silentSession: TimeInterval = 30
+    /// Kolikrát se ovladač pokusí připojit kvůli párování a jak dlouho nejvýš.
+    public static let pairingConnectAttempts = 3
+    public static let pairingConnectLimit: TimeInterval = 40
     /// Délka okna pro párování na přijímači.
     public static let pairingWindow: TimeInterval = 120
+}
+
+/// Omezené opakování připojení před začátkem párování: jeden výpadek BLE ho neukončí,
+/// ale zmizelý přijímač nesmí nechat uživatele čekat donekonečna.
+public struct PairingConnectRetry: Equatable, Sendable {
+    private let startedAt: TimeInterval
+    private var failures = 0
+
+    public init(now: TimeInterval) { startedAt = now }
+
+    /// Připojení se nepovedlo. Vrací true, pokud se má zkusit znovu.
+    public mutating func shouldRetryAfterFailure(now: TimeInterval) -> Bool {
+        failures += 1
+        return failures < SafetyTimings.pairingConnectAttempts && !isExpired(now: now)
+    }
+
+    public func isExpired(now: TimeInterval) -> Bool { now - startedAt > SafetyTimings.pairingConnectLimit }
 }

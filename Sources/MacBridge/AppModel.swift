@@ -47,6 +47,8 @@ final class AppModel: ObservableObject {
     private var receiver: ReceiverService?
     private var observers: [NSObjectProtocol] = []
     private var permissionTimer: Timer?
+    /// Brání App Nap zpomalit heartbeat a uvolňování kláves; uspání Macu nebrání.
+    private var activityToken: NSObjectProtocol?
 
     var role: DeviceRole { settings.role }
     var fingerprint: String { identity?.fingerprint ?? "—" }
@@ -88,6 +90,8 @@ final class AppModel: ObservableObject {
 
     private func startServices() {
         guard let identity else { return }
+        activityToken = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                              reason: "Bluetooth spojení MacBridge")
         let emit: (LinkEvent) -> Void = { [weak self] e in
             MainActor.assumeIsolated { self?.handle(e) }
         }
@@ -106,6 +110,7 @@ final class AppModel: ObservableObject {
     private func stopServices() {
         controller?.stop()
         receiver?.stop()
+        if let token = activityToken { ProcessInfo.processInfo.endActivity(token); activityToken = nil }
         controller = nil
         receiver = nil
         sharingEnabled = false

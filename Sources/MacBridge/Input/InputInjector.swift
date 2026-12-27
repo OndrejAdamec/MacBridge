@@ -57,7 +57,7 @@ final class InputInjector {
             e?.flags = CGEventFlags(rawValue: flags)
             e?.post(tap: .cghidEventTap)
         case let .key(keyCode, down, newFlags, autorepeat):
-            flags = newFlags
+            flags = ModifierBits.heldAfterKey(flags: newFlags, previous: flags)
             guard let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: down) else { return }
             e.flags = CGEventFlags(rawValue: newFlags)
             if autorepeat { e.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }

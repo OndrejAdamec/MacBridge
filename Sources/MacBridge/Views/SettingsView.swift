@@ -70,14 +70,15 @@ struct GeneralTab: View {
                 if let version = updates.installableVersion {
                     Button("Nainstalovat verzi \(version)…") { updates.installUpdate() }
                 }
-                if let update = updates.availableUpdate {
-                    Button("Otevřít stránku vydání \(update.version.description)") { updates.openReleasePage() }
+                if let notice = updates.repositoryReleaseNotice {
+                    Label("Veřejné API GitHub hlásí verzi \(notice.version). Toto oznámení není kryptograficky ověřené a samo nezpřístupní odkaz ani instalaci; instalaci nabízí výhradně podepsaný kanál Sparkle.", systemImage: "info.circle")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
                     Button("Zkontrolovat nyní") { updates.checkNow() }.disabled(updates.isChecking)
                     if let status = updates.manualStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
                 }
-                Text("Kontroluje se jen veřejný seznam vydání a podepsaný kanál aktualizací na GitHubu (OndrejAdamec/MacBridge). Bez vašeho souhlasu se nic nestahuje ani neinstaluje, neodesílají se žádné osobní údaje ani telemetrie. Každá aktualizace se před instalací ověřuje podpisem EdDSA proti klíči vestavěnému v aplikaci.")
+                Text("Veřejný seznam vydání slouží jen jako neověřené oznámení. Ovládací prvky aktualizace pocházejí výhradně z podepsaného kanálu Sparkle na GitHubu (OndrejAdamec/MacBridge). Bez vašeho souhlasu se nic nestahuje ani neinstaluje, neodesílají se žádné osobní údaje ani telemetrie. Každá aktualizace se před instalací ověřuje podpisem EdDSA proti klíči vestavěnému v aplikaci.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Bezpečnost") {

@@ -5,7 +5,7 @@ import Sparkle
 
 /// Kontrola a (volitelně) instalace aktualizací.
 ///
-/// - Kontrola metadat přes GitHub API (funguje i pro vydání bez kanálu Sparkle, např. v0.1.1).
+/// - Kontrola metadat přes GitHub API poskytuje jen neověřené, neaktivní oznámení.
 /// - Instalace přes Sparkle 2: podepsaný kanál (EdDSA) + podepsaný ZIP, připnutý veřejný klíč.
 ///   Pokud konfigurace v Info.plist nesedí, Sparkle se nespustí (fail closed).
 /// - Plánované kontroly Sparkle neotevírají okna (tzv. jemné připomínky) – jen tečka v ikoně a položka v menu.
@@ -35,10 +35,10 @@ final class UpdateController: ObservableObject {
     private let relaunchGate = RelaunchGate()
     private var immediateInstall: (() -> Void)?
 
-    /// Novější verze podle GitHub API (záložní informace + odkaz na stránku vydání).
-    var availableUpdate: AvailableUpdate? { state.pendingUpdate(current: currentVersion) }
-    /// Má se v ikoně zobrazit tečka?
-    var hasUpdateIndicator: Bool { availableUpdate != nil || installableVersion != nil || readyOnQuitVersion != nil }
+    /// Neověřené oznámení veřejného GitHub API. Nikdy samo nezpřístupní odkaz ani instalaci.
+    var repositoryReleaseNotice: AvailableUpdate? { state.pendingUpdate(current: currentVersion) }
+    /// Tečka patří jen aktualizaci, kterou přijal podepsaný kanál Sparkle.
+    var hasUpdateIndicator: Bool { installableVersion != nil || readyOnQuitVersion != nil }
     var currentVersionText: String { currentVersion?.description ?? "neznámá" }
     var canInstall: Bool { sparkle != nil }
 
@@ -160,7 +160,7 @@ final class UpdateController: ObservableObject {
 
     /// Otevře standardní dialog Sparkle (stažení, ověření podpisu, instalace). Spouští jen uživatel.
     func installUpdate() {
-        guard let sparkle else { openReleasePage(); return }
+        guard let sparkle else { return }
         sparkle.showUpdateUI()
     }
 
@@ -170,12 +170,6 @@ final class UpdateController: ObservableObject {
         immediateInstall = nil
         AppModel.current?.shutdown()
         immediate()
-    }
-
-    /// Otevře kanonickou stránku vydání (pevný repozitář + ověřený tag) ve výchozím prohlížeči.
-    func openReleasePage() {
-        guard let update = availableUpdate else { return }
-        NSWorkspace.shared.open(update.releasePageURL)
     }
 
     // MARK: GitHub API (metadata)
@@ -202,12 +196,14 @@ final class UpdateController: ObservableObject {
             store.save(state)
             if manual {
                 switch r {
-                case .available(let u): manualStatus = "Je dostupná nová verze \(u.version) (máte \(currentVersionText))."
-                case .upToDate: manualStatus = "Používáte nejnovější verzi (\(currentVersionText))."
+                case .available(let u):
+                    manualStatus = "GitHub hlásí verzi \(u.version), ale jde jen o neověřené oznámení. Instalace se nabídne až po ověření podepsaného kanálu Sparkle."
+                case .upToDate:
+                    manualStatus = "Veřejný seznam GitHub nehlásí novější stabilní verzi než \(currentVersionText)."
                 }
             }
         case .failure(let error):
-            // Automatická kontrola selhává tiše; uložená nabídka aktualizace zůstává.
+            // Automatická kontrola selhává tiše; uložené neověřené oznámení zůstává.
             if manual { manualStatus = error.czechMessage }
         }
     }
@@ -260,7 +256,8 @@ private final class SparkleBridge: NSObject, SPUUpdaterDelegate, SPUStandardUser
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
-        // Chybějící/nepodepsaný kanál apod. – tiše; záložní kontrola přes GitHub API zůstává.
+        // Chybějící, nepodepsaný nebo odmítnutý kanál nesmí ponechat instalační akci.
+        onMain { $0.sparkleNoUpdate() }
     }
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,

@@ -14,7 +14,7 @@ Vyžaduje macOS 14 nebo novější. Aplikace má vlastní podpis a není notariz
 
 **Novinky v 0.1.4** – Kurzor už po stisku šipek a F‑kláves neuvízne na přijímači. Mrtvé Bluetooth spojení se samo obnoví a navazování má časový limit. Klávesa držená při přechodu hranou se nezačne psát na druhém Macu. Neověřené zařízení neblokuje přijímač. Tlačítko „Požádat“ na macOS 27.3+ otevře správný panel a aplikace ukáže postup. Aktualizujte oba Macy.
 
-**Novinky v 0.1.3** – Přijímač kontroluje pouze odesílání událostí a Bluetooth. Při ztrátě potřebného oprávnění se sdílení nebo přijímání vypne. Rozsah oprávnění pro odesílání událostí určuje macOS. Z verze 0.1.2 použijte **Zkontrolovat aktualizace…**, z 0.1.1 nainstalujte nový ZIP ručně.
+**Novinky v 0.1.3** – Přijímač kontroluje pouze odesílání událostí a Bluetooth. Při ztrátě potřebného oprávnění se sdílení nebo přijímání vypne. Rozsah oprávnění pro odesílání událostí určuje macOS. Verze 0.1.1 předchází Sparkle; přechod z ní je nová instalace, nikoli ověřená aktualizace.
 
 MacBridge je nativní menu bar aplikace (SwiftUI, Swift Package Manager), která umožní
 ovládat druhý Mac klávesnicí a myší prvního Macu. Spojení je **přímé přes Bluetooth LE
@@ -159,10 +159,11 @@ Soukromý klíč uchovávejte mimo repozitář. Vlastní certifikát nenahrazuje
 - Jednou denně (při spuštění, pokud je kontrola na řadě, a pak průběžně za běhu) se aplikace
   zeptá veřejného GitHub API na poslední vydání `OndrejAdamec/MacBridge`. Uznává jen stabilní
   vydání (ne koncept, ne předběžné) se značkou přesně ve tvaru `vX.Y.Z` a porovná ji s vlastní verzí.
-- Je‑li k dispozici novější verze, ikona v řádku nabídek dostane **tečku** a v nabídce se objeví
-  položka s verzí. Odkaz na stránku vydání se skládá **jen** z pevného repozitáře a ověřené
-  značky (`https://github.com/OndrejAdamec/MacBridge/releases/tag/vX.Y.Z`) – adresy uvedené
-  v odpovědi serveru se ignorují.
+- Výsledek veřejného API je výslovně jen **neověřené oznámení**. Adresy vydání a archivů z odpovědi
+  se neukládají ani neotevírají a oznámení nezpřístupní stažení nebo instalaci.
+- Tečka v řádku nabídek a všechny instalační ovládací prvky se zobrazí teprve pro aktualizaci,
+  kterou Sparkle přijal z podepsaného kanálu. Chybějící, nepodepsaný nebo odmítnutý kanál
+  neponechá žádnou náhradní akci přes stránku vydání.
 - **Zkontrolovat aktualizace…** v nabídce funguje vždy, i když je automatická kontrola vypnutá,
   a ukáže výsledek nebo chybu česky. Automatické kontroly selhávají potichu (např. offline).
 - Vypnutí: Nastavení → Obecné → Aktualizace → *Automaticky kontrolovat aktualizace*.
@@ -177,7 +178,7 @@ Soukromý klíč uchovávejte mimo repozitář. Vlastní certifikát nenahrazuje
   v Info.plist (`SUPublicEDKey`), podepsaný kanál je vyžadován (`SURequireSignedFeed`) a podpis
   archivu se ověřuje před rozbalením. Nepodepsaná nebo pozměněná aktualizace se odmítne.
 - Pokud konfigurace v aplikaci chybí nebo je neplatná, instalace se vypne (fail closed)
-  a Nastavení ukáže důvod; zbývá jen kontrola a odkaz na stránku vydání.
+  a Nastavení ukáže důvod; neověřené oznámení z API zůstane pouze neaktivní informací.
 - **Automatickou instalaci** zapnete výslovně v Nastavení → Obecné → Aktualizace. Pak Sparkle
   aktualizaci denně na pozadí stáhne, ověří a nainstaluje **při ukončení aplikace**. Bez ní
   nabídne položka „Nainstalovat verzi X…“ standardní dialog Sparkle.
@@ -219,6 +220,9 @@ Před zveřejněním spusťte `python3 scripts/check-release.py dist/release/*.z
 ---
 
 ## Instalace a nastavení na obou Macích
+
+Následující postup slouží k prvotní instalaci lokálně sestaveného `dist/MacBridge.zip`.
+Není náhradní aktualizační cestou pro běžící verze se Sparkle.
 
 1. Zkopírujte `dist/MacBridge.zip` na oba Macy (AirDrop, USB…), rozbalte a přesuňte
    `MacBridge.app` do `/Applications`.
@@ -388,8 +392,10 @@ jeho vlastní myš/klávesnici nebo trackpad pro případ potíží.
 - **Logitech Options+** a jiné nástroje s vlastním event tapem mohou ovlivnit pořadí událostí
   (např. přemapovaná tlačítka se přenesou až ve výsledné podobě).
 - Thunderbolt, schránka a soubory jsou odloženy.
-- **Aktualizace**: pokud není dostupný podepsaný `appcast.xml`, funguje
-  jen kontrola přes GitHub API. Verze 0.1.1 aktualizace neumí, přechod z ní vyžaduje ruční instalaci.
+- **Aktualizace**: pokud není dostupný podepsaný `appcast.xml`, veřejné GitHub API poskytne
+  jen neověřené oznámení bez odkazu nebo instalační akce. Verze 0.1.1 předchází Sparkle;
+  přechod z ní vyžaduje novou instalaci z důvěryhodně získaného nebo lokálně sestaveného zdroje.
+  Starý klient neumí archiv ověřit připnutým aktualizačním klíčem.
   Instalace přes Sparkle s podpisem ad hoc / vlastním certifikátem nebyla ověřena na živém systému;
   aplikace není notarizovaná a Gatekeeper ji při prvním spuštění může blokovat.
 

@@ -32,12 +32,13 @@ struct SemanticVersionTests {
 
 @Suite("Aktualizace: vyhodnocení odpovědi GitHubu (fixtury)")
 struct UpdateEvaluatorTests {
-    @Test func newerStableReleaseUsesCanonicalURLNotPayload() throws {
+    @Test func newerStableReleaseIgnoresPayloadURLs() throws {
         let r = UpdateEvaluator.evaluate(statusCode: 200, body: try fixture("release_newer"), current: current)
         let expected = AvailableUpdate(version: SemanticVersion(major: 0, minor: 2, patch: 0))
         #expect(r == .success(.available(expected)))
-        // html_url ani odkazy na assety z odpovědi se nepoužijí.
-        #expect(expected.releasePageURL.absoluteString == "https://github.com/OndrejAdamec/MacBridge/releases/tag/v0.2.0")
+        // Fixture obsahuje podvržené html_url i asset URL; výsledek uchová jen striktní verzi.
+        let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(expected)) as? [String: Any])
+        #expect(Set(encoded.keys) == ["version"])
     }
 
     @Test func sameOrOlderIsUpToDate() throws {

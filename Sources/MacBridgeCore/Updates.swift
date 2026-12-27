@@ -1,8 +1,8 @@
 import Foundation
 
-// Kontrola aktualizací přes veřejné GitHub Releases API.
-// Pouze čte metadata posledního vydání – nic nestahuje, neinstaluje, neposílá žádné údaje
-// o uživateli ani tokeny. Otevírá se jen kanonická stránka vydání pevného repozitáře.
+// Kontrola veřejných metadat přes GitHub Releases API.
+// Pouze čte verzi posledního vydání – nic nestahuje, neinstaluje, neposílá žádné údaje
+// o uživateli ani tokeny. Metadata jsou neověřené oznámení a nesmějí zpřístupnit aktualizaci.
 
 /// Číselná verze ve tvaru X.Y.Z (bez pre-release/build přípon).
 public struct SemanticVersion: Comparable, Equatable, Codable, CustomStringConvertible, Sendable {
@@ -40,14 +40,13 @@ public struct SemanticVersion: Comparable, Equatable, Codable, CustomStringConve
     }
 }
 
-/// Dostupná aktualizace. URL se vždy skládá z pevného repozitáře a ověřeného tagu.
+/// Neověřené oznámení veřejného GitHub API o novější verzi; neobsahuje URL ani instalační akci.
 public struct AvailableUpdate: Codable, Equatable, Sendable {
     public let version: SemanticVersion
 
     public init(version: SemanticVersion) { self.version = version }
 
     public var tag: String { version.tag }
-    public var releasePageURL: URL { UpdatePolicy.releasePageURL(for: version) }
 }
 
 public enum UpdatePolicy {
@@ -55,11 +54,6 @@ public enum UpdatePolicy {
     public static let repository = "MacBridge"
     public static let checkInterval: TimeInterval = 24 * 60 * 60
     public static let latestReleaseAPI = URL(string: "https://api.github.com/repos/\(owner)/\(repository)/releases/latest")!
-
-    public static func releasePageURL(for version: SemanticVersion) -> URL {
-        // Tag obsahuje jen „v“, číslice a tečky – není co escapovat.
-        URL(string: "https://github.com/\(owner)/\(repository)/releases/tag/\(version.tag)")!
-    }
 
     /// Je automatická kontrola na řadě? Čas v budoucnosti (posun hodin) se bere jako „na řadě“.
     public static func isDue(lastAttempt: Date?, now: Date, interval: TimeInterval = checkInterval) -> Bool {
@@ -157,7 +151,7 @@ public struct UpdateState: Codable, Equatable, Sendable {
         cachedUpdate = try? c.decodeIfPresent(AvailableUpdate.self, forKey: .cachedUpdate)
     }
 
-    /// Uložená aktualizace má smysl jen pokud je novější než běžící verze.
+    /// Uložené oznámení má smysl jen pokud je novější než běžící verze.
     public func pendingUpdate(current: SemanticVersion?) -> AvailableUpdate? {
         guard let cachedUpdate, let current, cachedUpdate.version > current else { return nil }
         return cachedUpdate
@@ -220,7 +214,7 @@ public struct UpdateChecker: Sendable {
 // MARK: - Instalace (Sparkle)
 
 /// Konfigurace Sparkle načtená z Info.plist. Pokud cokoliv nesedí, instalace aktualizací
-/// se vůbec nespustí (fail closed) a zůstane jen kontrola + odkaz na stránku vydání.
+/// se vůbec nespustí (fail closed) a zůstane jen neověřené informační oznámení.
 public struct SparkleConfiguration: Equatable, Sendable {
     public static let expectedFeedURL = "https://github.com/\(UpdatePolicy.owner)/\(UpdatePolicy.repository)/releases/latest/download/appcast.xml"
 
